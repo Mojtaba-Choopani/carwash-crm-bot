@@ -1,0 +1,520 @@
+Project AppKar {
+  database_type: 'PostgreSQL'
+  Note: 'ERD نهایی فاز اول AppKar. جداول payments برای فاز دوم حفظ شده‌اند، اما منطق پرداخت و اشتراک در فاز اول فعال نمی‌شود. تمام زمان‌ها TIMESTAMPTZ و UTC هستند.'
+}
+
+// -----------------------------------------------------------------------------
+// ENUMS
+// -----------------------------------------------------------------------------
+
+Enum car_wash_status {
+  pending
+  approved
+  rejected
+}
+
+Enum visit_status {
+  pending
+  approved
+  rejected
+}
+
+Enum staff_status {
+  pending
+  active
+  rejected
+  inactive
+}
+
+Enum customer_status {
+  new
+  active
+  loyal
+  at_risk
+  lost
+}
+
+Enum admin_staff_status {
+  pending
+  active
+  rejected
+  inactive
+}
+
+Enum messaging_platform {
+  telegram
+  bale
+}
+
+Enum inbound_update_status {
+  pending
+  processing
+  processed
+  failed
+}
+
+Enum message_campaign_status {
+  queued
+  processing
+  completed
+  completed_with_errors
+  failed
+  cancelled
+}
+
+Enum message_recipient_status {
+  pending
+  processing
+  sent
+  failed
+  unknown
+}
+
+// -----------------------------------------------------------------------------
+// USERS AND ADMIN STAFF
+// -----------------------------------------------------------------------------
+
+Enum notification_status {
+  pending
+  processing
+  sent
+  failed
+  unknown
+}
+
+Table app_users {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  telegram_id bigint [unique]
+  bale_id bigint [unique]
+  mobile_phone varchar(20)
+  first_name varchar(100)
+  last_name varchar(100)
+  is_active boolean [not null, default: true]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Note: 'هویت اصلی کاربران. شناسه‌های تلگرام و بله مستقل و یکتا هستند. در فاز اول حساب‌های دو پلتفرم خودکار یا صرفاً بر اساس شماره تلفن ادغام نمی‌شوند.'
+}
+
+Table admin_staff {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  user_id uuid [not null, unique]
+  status admin_staff_status [not null, default: 'pending']
+  is_super_admin boolean [not null, default: false]
+  invite_token varchar(64) [unique]
+  reviewed_by_user_id uuid
+  reviewed_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Note: 'برای هر app_user حداکثر یک رکورد. Super Admin به‌صورت دستی و با دستور Bootstrap تعیین می‌شود؛ هیچ Super Admin پیش‌فرضی ساخته نمی‌شود. توکن دعوت برای مدیرکل و بازاریاب فعال معتبر است؛ هنگام غیرفعال‌سازی باطل و هنگام فعال‌سازی مجدد تعویض می‌شود.'
+}
+
+// -----------------------------------------------------------------------------
+// CAR WASHES AND STAFF
+// -----------------------------------------------------------------------------
+
+Table car_washes {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  owner_user_id uuid [not null]
+  created_by_admin_id uuid [not null]
+  assigned_admin_id uuid [not null]
+  name varchar(255) [not null]
+  address text [not null]
+  description text
+  latitude decimal(9,6)
+  longitude decimal(9,6)
+  staff_invite_token varchar(64) [unique]
+  is_active boolean [not null, default: false]
+  status car_wash_status [not null, default: 'pending']
+  reviewed_by_admin_id uuid
+  reviewed_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (owner_user_id) [name: 'ix_car_washes_owner_user_id']
+    (assigned_admin_id, status, created_at) [name: 'ix_car_washes_assigned_status_created']
+    (created_by_admin_id) [name: 'ix_car_washes_created_by_admin']
+  }
+
+  Note: 'created_by_admin_id سابقه ثبت‌کننده اولیه است و تغییر نمی‌کند. assigned_admin_id مسئول فعلی است. staff_invite_token تا زمان تأیید خالی است؛ پس از تأیید یک‌بار تولید و ثابت می‌ماند. توکن فقط برای کارواش approved و فعال معتبر است.'
+}
+
+Table car_wash_staff {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  user_id uuid [not null]
+  wash_id uuid [not null]
+  status staff_status [not null, default: 'pending']
+  requested_at timestamptz [not null, default: `now()`]
+  reviewed_by_user_id uuid
+  reviewed_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (wash_id, status, requested_at) [name: 'ix_car_wash_staff_wash_status_requested']
+    (user_id, wash_id) [name: 'ix_car_wash_staff_user_wash']
+  }
+
+  Note: 'هر کاربر در کل سامانه فقط می‌تواند یک عضویت pending یا active داشته باشد. پس از rejected یا inactive شدن، امکان درخواست عضویت در کارواش دیگر وجود دارد. محدودیت سراسری با Partial Unique Index در PostgreSQL اعمال می‌شود.'
+}
+
+// -----------------------------------------------------------------------------
+// CUSTOMER RELATIONSHIP, VISITS AND QR
+// -----------------------------------------------------------------------------
+
+Table customer_washes {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  user_id uuid [not null]
+  wash_id uuid [not null]
+  marketing_opt_in boolean [not null, default: true]
+  last_feedback_rating smallint
+  last_feedback_comment text
+  last_feedback_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (user_id, wash_id) [unique, name: 'uq_customer_washes_user_wash']
+    (wash_id, created_at) [name: 'ix_customer_washes_wash_created']
+    (user_id) [name: 'ix_customer_washes_user']
+  }
+
+  Note: 'ارتباط یکتای مشتری با هر کارواش. مقدار پیش‌فرض marketing_opt_in طبق تصمیم مالک محصول true است؛ مشتری می‌تواند برای هر کارواش جداگانه آن را لغو کند. این مقدار به‌تنهایی تضمین‌کننده رضایت قانونی تبلیغاتی نیست و باید سیاست حریم خصوصی و مقررات محل فعالیت نیز رعایت شود.'
+}
+
+Table inbound_updates {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  platform messaging_platform [not null]
+  external_update_id bigint [not null]
+  scan_customer_wash_id uuid
+  scan_expires_at timestamptz
+  payload jsonb
+  status inbound_update_status [not null, default: 'pending']
+  attempts integer [not null, default: 0]
+  received_at timestamptz [not null, default: `now()`]
+  processed_at timestamptz
+  lease_expires_at timestamptz
+  last_error_code varchar(100)
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (platform, external_update_id) [unique, name: 'uq_inbound_updates_platform_external_id']
+    (status, received_at) [name: 'ix_inbound_updates_status_received']
+  }
+
+  Note: 'ثبت پایدار Updateهای ورودی برای Idempotency و پردازش مجدد امن. payload فقط تا زمان نیاز برای پردازش نگهداری و پس از پردازش موفق پاک می‌شود؛ اطلاعات خام نباید در Log ثبت شوند. external_update_id همان شناسه Update دریافتی از پلتفرم است.'
+}
+
+Table visits {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  customer_wash_id uuid [not null]
+  source_update_id uuid [not null, unique]
+  status visit_status [not null, default: 'pending']
+  requested_at timestamptz [not null, default: `now()`]
+  reviewed_by_user_id uuid
+  reviewed_at timestamptz
+  feedback_rating smallint
+  feedback_comment text
+  feedback_submitted_at timestamptz
+
+  indexes {
+    (customer_wash_id, requested_at) [name: 'ix_visits_customer_wash_requested']
+    (status, requested_at) [name: 'ix_visits_status_requested']
+    (reviewed_by_user_id) [name: 'ix_visits_reviewed_by_user']
+  }
+
+  Note: 'اسکن فقط Intent می‌سازد. کلیک ثبت مراجعه حداکثر یک Visit برای همان Intent می‌سازد. source_update_id به Update اولیه اسکن اشاره دارد؛ کلیک نیز Update مستقل دارد. وضعیت مشتری فقط از Visitهای approved محاسبه می‌شود. بازخورد اختیاری است و فقط برای Visit تأییدشده ثبت می‌شود.'
+}
+
+Table car_wash_qr {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  wash_id uuid [not null, unique]
+  telegram_qr_token varchar(64) [not null, unique]
+  bale_qr_token varchar(64) [not null, unique]
+  created_at timestamptz [not null, default: `now()`]
+
+  Note: 'پس از تأیید کارواش، یک رکورد با دو توکن مستقل و ثابت برای تلگرام و بله ساخته می‌شود. معتبر بودن توکن در زمان استفاده با approved و is_active کارواش کنترل می‌شود.'
+}
+
+// -----------------------------------------------------------------------------
+// MARKETING CAMPAIGNS AND RECIPIENT DELIVERY
+// -----------------------------------------------------------------------------
+
+Table sent_messages {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  wash_id uuid [not null]
+  customer_group customer_status [not null]
+  message_text text [not null]
+  status message_campaign_status [not null, default: 'queued']
+  sent_at timestamptz
+  recipients_count integer [not null, default: 0]
+  successful_count integer [not null, default: 0]
+  created_at timestamptz [not null, default: `now()`]
+  completed_at timestamptz
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (wash_id, created_at) [name: 'ix_sent_messages_wash_created']
+    (status, created_at) [name: 'ix_sent_messages_status_created']
+  }
+
+  Note: 'sent_at زمان شروع اولین تلاش ارسال کمپین است. recipients_count تعداد مشتریانی است که حداقل یک تلاش ارسال برایشان انجام شده؛ successful_count تعداد پیام‌هایی است که API پلتفرم پذیرش کرده است. شمارنده‌ها باید در تراکنش یا Trigger با جدول گیرندگان همگام بمانند.'
+}
+
+Table sent_message_recipients {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  sent_message_id uuid [not null]
+  customer_wash_id uuid [not null]
+  platform messaging_platform [not null]
+  recipient_platform_user_id bigint [not null]
+  status message_recipient_status [not null, default: 'pending']
+  attempts integer [not null, default: 0]
+  attempted_at timestamptz
+  sent_at timestamptz
+  next_retry_at timestamptz
+  lease_expires_at timestamptz
+  provider_message_id varchar(255)
+  last_error_code varchar(100)
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (sent_message_id, customer_wash_id) [unique, name: 'uq_sent_message_recipient_once']
+    (status, next_retry_at) [name: 'ix_message_recipients_status_retry']
+    (customer_wash_id) [name: 'ix_message_recipients_customer_wash']
+  }
+
+  Note: 'یک رکورد برای هر مشتری در هر کمپین. platform و recipient_platform_user_id در زمان ساخت کمپین Snapshot می‌شوند. unknown یعنی نتیجه درخواست از سمت Provider نامشخص است و نباید بدون بررسی مجدد کورکورانه ارسال شود.'
+}
+
+// -----------------------------------------------------------------------------
+// OPERATIONAL NOTIFICATIONS
+// -----------------------------------------------------------------------------
+
+Table notification_outbox {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  notification_type varchar(64) [not null]
+  recipient_user_id uuid [not null]
+  platform messaging_platform [not null]
+  recipient_platform_user_id bigint [not null]
+  source_event_type varchar(64) [not null]
+  source_event_id uuid [not null]
+  dedupe_key varchar(255) [not null, unique]
+  template_data jsonb [not null]
+  status notification_status [not null, default: 'pending']
+  attempts integer [not null, default: 0]
+  next_retry_at timestamptz [default: `now()`]
+  lease_expires_at timestamptz
+  sent_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  last_error_code varchar(100)
+
+  indexes {
+    (source_event_type, source_event_id, notification_type, recipient_user_id) [unique, name: 'uq_notification_event_recipient']
+    (recipient_user_id, created_at) [name: 'ix_notification_recipient_created']
+  }
+
+  Note: 'Transactional operational notifications. Deduplication survives terminal states. Each occurrence has a stable source_event_id. Keep only data needed to render the template.'
+}
+
+// -----------------------------------------------------------------------------
+// PHASE 2: PAYMENTS (SCHEMA ONLY IN PHASE 1)
+// -----------------------------------------------------------------------------
+
+Table payments {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  wash_id uuid [not null]
+  recorded_by_admin_staff_id uuid [not null]
+  amount_rial bigint [not null]
+  payment_reference varchar(100)
+  paid_at timestamptz [not null]
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (wash_id, paid_at) [name: 'ix_payments_wash_paid']
+    (recorded_by_admin_staff_id) [name: 'ix_payments_recorded_by_admin']
+  }
+
+  Note: 'فقط ساختار دیتابیس برای فاز دوم حفظ می‌شود. در فاز اول هیچ فرم، API، منطق تمدید یا انقضای اشتراک و عملیات ثبت پرداخت فعال نمی‌شود. مبلغ به ریال و BIGINT است.'
+}
+
+// -----------------------------------------------------------------------------
+// RELATIONSHIPS
+// -----------------------------------------------------------------------------
+
+Ref: app_users.id - admin_staff.user_id
+Ref: admin_staff.reviewed_by_user_id > app_users.id
+
+Ref: car_washes.owner_user_id > app_users.id
+Ref: car_washes.created_by_admin_id > admin_staff.id
+Ref: car_washes.assigned_admin_id > admin_staff.id
+Ref: car_washes.reviewed_by_admin_id > admin_staff.id
+
+Ref: car_wash_staff.user_id > app_users.id
+Ref: car_wash_staff.wash_id > car_washes.id
+Ref: car_wash_staff.reviewed_by_user_id > app_users.id
+
+Ref: customer_washes.user_id > app_users.id
+Ref: customer_washes.wash_id > car_washes.id
+
+Ref: inbound_updates.scan_customer_wash_id > customer_washes.id
+Ref: notification_outbox.recipient_user_id > app_users.id
+Ref: inbound_updates.id - visits.source_update_id
+Ref: visits.customer_wash_id > customer_washes.id
+Ref: visits.reviewed_by_user_id > app_users.id
+
+Ref: car_washes.id - car_wash_qr.wash_id
+
+Ref: sent_messages.wash_id > car_washes.id
+Ref: sent_message_recipients.sent_message_id > sent_messages.id
+Ref: sent_message_recipients.customer_wash_id > customer_washes.id
+
+Ref: payments.wash_id > car_washes.id
+Ref: payments.recorded_by_admin_staff_id > admin_staff.id
+
+// -----------------------------------------------------------------------------
+// POSTGRESQL CONSTRAINTS / INDEXES / TRIGGERS
+// Implement these in Alembic migrations. DBML does not fully express partial
+// indexes, CHECK constraints, or trigger bodies.
+// -----------------------------------------------------------------------------
+
+// Partial unique indexes:
+// CREATE UNIQUE INDEX uq_admin_staff_single_super_admin
+//   ON admin_staff (is_super_admin)
+//   WHERE is_super_admin IS TRUE;
+//
+// CREATE UNIQUE INDEX uq_car_wash_staff_one_pending_or_active_per_user
+//   ON car_wash_staff (user_id)
+//   WHERE status IN ('pending', 'active');
+
+// Admin staff checks:
+// CHECK (NOT is_super_admin OR status = 'active');
+// CHECK (
+//   (status = 'active' AND invite_token IS NOT NULL)
+//   OR (status <> 'active' AND invite_token IS NULL)
+// );
+// Generate the singleton super admin's token at manual bootstrap.
+// Revoke normal admin's token on deactivation and regenerate on reactivation.
+
+// Car wash checks:
+// CHECK (status = 'approved' OR is_active IS FALSE);
+// CHECK (
+//   (status = 'approved' AND staff_invite_token IS NOT NULL)
+//   OR (status <> 'approved' AND staff_invite_token IS NULL)
+// );
+// CHECK (
+//   (status = 'pending' AND reviewed_by_admin_id IS NULL AND reviewed_at IS NULL)
+//   OR
+//   (status IN ('approved', 'rejected')
+//     AND reviewed_by_admin_id IS NOT NULL AND reviewed_at IS NOT NULL)
+// );
+// CHECK ((latitude IS NULL) = (longitude IS NULL));
+// CHECK (status <> 'approved' OR latitude IS NOT NULL);
+// CHECK (btrim(name) <> '' AND btrim(address) <> '');
+// CHECK (latitude IS NULL OR latitude BETWEEN -90 AND 90);
+// CHECK (longitude IS NULL OR longitude BETWEEN -180 AND 180);
+
+// Car wash staff checks:
+// CHECK (
+//   (status = 'pending' AND reviewed_by_user_id IS NULL AND reviewed_at IS NULL)
+//   OR
+//   (status <> 'pending' AND reviewed_by_user_id IS NOT NULL AND reviewed_at IS NOT NULL)
+// );
+
+// Customer feedback checks:
+// CHECK (last_feedback_rating IS NULL OR last_feedback_rating BETWEEN 1 AND 5);
+// CHECK (
+//   (last_feedback_at IS NULL AND last_feedback_rating IS NULL
+//     AND last_feedback_comment IS NULL)
+//   OR
+//   (last_feedback_at IS NOT NULL
+//     AND (last_feedback_rating IS NOT NULL OR last_feedback_comment IS NOT NULL))
+// );
+
+// Visit checks:
+// CHECK (
+//   (status = 'pending' AND reviewed_by_user_id IS NULL AND reviewed_at IS NULL)
+//   OR
+//   (status IN ('approved', 'rejected')
+//     AND reviewed_by_user_id IS NOT NULL AND reviewed_at IS NOT NULL)
+// );
+// CHECK (feedback_rating IS NULL OR feedback_rating BETWEEN 1 AND 5);
+// CHECK ((feedback_submitted_at IS NULL AND feedback_rating IS NULL AND feedback_comment IS NULL)
+//   OR (feedback_submitted_at IS NOT NULL AND status = 'approved'
+//       AND (feedback_rating IS NOT NULL OR NULLIF(btrim(feedback_comment), '') IS NOT NULL)));
+// CHECK (feedback_submitted_at IS NULL
+//   OR feedback_rating IS NOT NULL OR feedback_comment IS NOT NULL);
+// Final visit status is immutable. Review must use a conditional UPDATE where
+// status = 'pending', in a transaction, so only the first reviewer succeeds.
+
+// app_users: CHECK (telegram_id IS NOT NULL OR bale_id IS NOT NULL);
+// inbound_updates: CHECK ((scan_customer_wash_id IS NULL) = (scan_expires_at IS NULL));
+// CHECK (scan_expires_at IS NULL OR scan_expires_at > received_at);
+// CHECK (status <> 'processed' OR payload IS NULL);
+// Inbound update checks:
+// CHECK (attempts >= 0);
+// CHECK (status <> 'processing' OR lease_expires_at IS NOT NULL);
+// CHECK (status = 'processing' OR lease_expires_at IS NULL);
+// CHECK (status <> 'processed' OR processed_at IS NOT NULL);
+// CHECK (status = 'processed' OR processed_at IS NULL);
+// CHECK (status NOT IN ('pending', 'processing') OR payload IS NOT NULL);
+// UNIQUE (platform, external_update_id);
+// Process an inbound update and its business changes transactionally. Clear
+// payload after successful processing; retain only event metadata for deduplication.
+// Failed payloads should have a bounded retention period and must not be logged.
+
+// Message recipient checks:
+// CHECK (attempts >= 0);
+// CHECK (recipient_platform_user_id > 0);
+// CHECK (status <> 'processing' OR lease_expires_at IS NOT NULL);
+// CHECK (status = 'processing' OR lease_expires_at IS NULL);
+// CHECK (status <> 'sent' OR sent_at IS NOT NULL);
+// UNIQUE (sent_message_id, customer_wash_id);
+// An unknown provider outcome must not be retried automatically without
+// reconciliation, because the provider may already have accepted the message.
+
+// Campaign checks:
+// CHECK (recipients_count >= 0);
+// CHECK (successful_count >= 0);
+// CHECK (successful_count <= recipients_count);
+// recipients_count = number of distinct recipients with attempts > 0;
+// successful_count = number of recipients whose status = 'sent'.
+
+// Payments:
+// CHECK (amount_rial > 0);
+
+// Trigger/service invariants to implement in Alembic migrations:
+// 1. After a new feedback submission on an approved visit, update
+//    customer_washes.last_feedback_* only if the submitted feedback is newer.
+//    Never erase previous customer_washes feedback when a new visit has none.
+// 2. Keep sent_messages.recipient counters synchronized with
+//    sent_message_recipients in the same transaction, or derive the counters
+//    from the recipient table and periodically reconcile them.
+// 3. Create car_wash_qr and the fixed staff_invite_token atomically with
+//    car-wash approval. Generate cryptographically random tokens in application
+//    code, not with a predictable database sequence.
+// 4. Validate all authorization rules in the backend, not only in bot menus.
+// 5. Store timestamps in UTC; display them in Asia/Tehran.
+// 6. Do not persist customer group status. Calculate it from approved visits
+//    using the priority: lost > at_risk > loyal > new > active.
+// 7. Keep payments schema only in Phase 1; do not implement payment/subscription
+//    workflows, expiry logic, or payment UI until Phase 2.
+
+// Additional PostgreSQL design specifications (not executed DDL):
+// notification_outbox CHECK (recipient_platform_user_id > 0 AND attempts >= 0);
+// CHECK (status NOT IN ('processing', 'sent', 'unknown') OR attempts > 0);
+// CHECK ((status = 'processing') = (lease_expires_at IS NOT NULL));
+// CHECK ((status = 'pending') = (next_retry_at IS NOT NULL));
+// CHECK ((status = 'sent') = (sent_at IS NOT NULL));
+// CHECK (length(btrim(notification_type)) > 0 AND length(btrim(source_event_type)) > 0
+//   AND length(btrim(dedupe_key)) > 0 AND jsonb_typeof(template_data) = 'object');
+// CREATE INDEX ix_notification_due ON notification_outbox (next_retry_at, created_at) WHERE status = 'pending';
+// CREATE INDEX ix_notification_expired ON notification_outbox (lease_expires_at) WHERE status = 'processing';
+// Trigger specifications: on visit INSERT require the referenced scan's scan_customer_wash_id
+// to equal NEW.customer_wash_id and be non-null. Freeze visit source and relationship thereafter.
+// Once set, freeze scan binding and expiry. Freeze submitted feedback, final review,
+// original registering admin, issued staff token and both issued QR tokens.
+// Reject campaign recipient/relationship wash mismatch; keep parent wash associations immutable.
+// Refresh updated_at on mutation of all tables with that column.
