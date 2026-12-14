@@ -1,10 +1,34 @@
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ValidationError
-from django.db import models
-from django.test import Client, SimpleTestCase
+from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.db import IntegrityError, connection, models, transaction
+from django.test import Client, SimpleTestCase, TestCase
+from django.test.runner import DiscoverRunner
 
 from .forms import CodeForm, LoginForm
 from .models import User
+
+
+class PostgreSQLRunner(DiscoverRunner):
+    def setup_databases(self, **kwargs):
+        if kwargs.get("aliases"):
+            config = connection.settings_dict
+            if not (
+                self.keepdb and self.parallel == 1
+                and config["HOST"] == "127.0.0.1"
+                and config["NAME"] == config["TEST"]["NAME"] == "appcarwash_test"
+                and config["USER"] == "appcarwash_test"
+            ):
+                raise ImproperlyConfigured(
+                    "Use the isolated local appcarwash_test database and role with --keepdb."
+                )
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT current_database(), current_user, rolsuper, rolcreatedb, rolcreaterole "
+                    "FROM pg_roles WHERE rolname = current_user"
+                )
+                if cursor.fetchone() != ("appcarwash_test", "appcarwash_test", False, False, False):
+                    raise ImproperlyConfigured("Unexpected PostgreSQL test identity or privileges.")
+        return super().setup_databases(**kwargs)
 
 
 class LoginTests(SimpleTestCase):
@@ -161,3 +185,41 @@ class IdentityTests(SimpleTestCase):
         user.password = "invalid"
         with self.assertRaises(ValidationError):
             user.clean()
+
+
+class PostgreSQLIdentityTests(TestCase):
+    def test_persistence_and_stable_identity(self):
+        user = User.objects.create(mobile="۰۹۱۲۰۰۰۰۰۰۰")
+        saved = User.objects.get_by_natural_key("٠٩١٢٠٠٠٠٠٠٠")
+        self.assertEqual(saved.mobile, "09120000000")
+        self.assertFalse(saved.has_usable_password())
+        saved.mobile = "09130000000"
+        saved.save(update_fields=["mobile"])
+        user.refresh_from_db()
+        self.assertEqual(user.mobile, "09130000000")
+        self.assertEqual(user.pk, saved.pk)
+
+    def test_unique_normalized_mobile(self):
+        User.objects.create(mobile="09120000000")
+        with self.assertRaises(IntegrityError) as failure, transaction.atomic():
+            User.objects.create(mobile="۰۹١۲۰۰۰۰۰۰۰")
+        self.assertEqual(failure.exception.__cause__.sqlstate, "23505")
+        self.assertEqual(User.objects.count(), 1)
+
+    def test_database_checks_bypass_model_validation(self):
+        user = User.objects.create(mobile="09120000000")
+        for value in ("08120000000", "0912", "0912000000a", "۰۹۱۲۰۰۰۰۰۰۰"):
+            with self.subTest(value=value):
+                with self.assertRaises(IntegrityError) as failure, transaction.atomic():
+                    User.objects.filter(pk=user.pk).update(mobile=value)
+                self.assertEqual(failure.exception.__cause__.diag.constraint_name, "accounts_user_mobile_format")
+        with self.assertRaises(IntegrityError) as failure, transaction.atomic():
+            User.objects.filter(pk=user.pk).update(password="invalid")
+        self.assertEqual(failure.exception.__cause__.diag.constraint_name, "accounts_user_password_disabled")
+
+    def test_rollback(self):
+        with transaction.atomic():
+            user = User.objects.create(mobile="09120000000")
+            self.assertTrue(User.objects.filter(pk=user.pk).exists())
+            transaction.set_rollback(True)
+        self.assertFalse(User.objects.filter(pk=user.pk).exists())

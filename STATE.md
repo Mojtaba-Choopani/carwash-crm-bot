@@ -1,9 +1,9 @@
 # AppCarwash | Current handoff
 
-Phase 1 v1.3 · S00 through S03 including S02-R1 and local preview COMPLETED AND ACCEPTED
+Phase 1 v1.3 · S00 through S04 including S02-R1 and local preview COMPLETED AND ACCEPTED
 Accepted: Python, PostgreSQL, VS Code, Django 5.2 LTS, server-rendered templates, plain CSS, minimal JavaScript and psycopg 3.
 Source: reference/phase1.md and reference/ui/ (design preview only).
-Baseline: public mobile and five-digit format validation at /. No schema or migrations.
+Baseline: public mobile and five-digit format validation at /. PostgreSQL enforces normalized mobile uniqueness, mobile format and disabled passwords. OTP ownership verification remains deferred.
 Environment: Python 3.11.9 in .venv, PostgreSQL 18 libpq, VS Code installed. From the project root in PowerShell, run the check with a temporary key in a fresh PowerShell process:
 
 ```powershell
@@ -22,12 +22,9 @@ Run `python manage.py preview` from the project root with the project virtual en
 ```
 
 ## Resume here
-S00 — COMPLETED AND ACCEPTED
-Technical foundation verified.
-Manual UI acceptance: N/A.
+S04 accepted on 2026-12-15. Stop here. No S05 work authorized.
+S00 through S02-R1 accepted (ec6ebd2). S03 mobile identity and database-free preview accepted (fb594b6).
 
-S00: reverified 2026-12-14, uncommitted. Existing Python 3.11.9 environment retained. Exact pins matched, pip check passed and manage.py check found zero issues without a DB connection. Agree on mobile identity and stable internal ID before migrations.
-S01 (UI-032) and S02 including S02-R1 (UI-033, §§3.1,20,26, auth(33)) accepted. Format validation only. S00–S02 checkpoint ec6ebd2. S03 identity declarations and local preview accepted. No schema, migration or database access authorized. Await separate S04 approval.
 Deferred: secure OTP generation, dispatch and verification, five-minute expiry from dispatch (T11), minimum five-minute resend interval (T12), original authentication destination preservation (§3.2), attempt limits and abuse protection, and secure OTP binding to the intended mobile and authentication challenge. Signed form data proves no ownership.
 
 ## Recovery record
@@ -35,6 +32,7 @@ Keep this summary current. Replace pending commands with verified local commands
 
 | Slice / date | Requirement / UI | Paths and rationale / cost | Commands and results / security | Manual result + revision | Next |
 |---|---|---|---|---|---|
+| S04 / 2026-12-15 | PostgreSQL integration, §§2.1,3,15.1,24 | accounts/migrations/{__init__,0001_initial}.py, accounts/tests.py, config/settings.py, STATE.md | Owner confirmed PostgreSQL 18 on 127.0.0.1:5454, two databases and three restricted roles. PASS test target verification, migrations on appcarwash_dev as appcarwash_migrator and runtime permissions for appcarwash_app. PASS 21/21 on isolated appcarwash_test with keepdb, including persistence, stable ID, normalized uniqueness, mobile and password checks and rollback. | Owner accepted S04. No UI change. | Stop |
 | S03 preview / 2026-12-14 | UI-032 and UI-033 | manage.py, accounts/management/ and commands/ package initializers, commands/preview.py, STATE.md. Local command only. | Original runserver CSS 404 resolved. PASS browser login, verification and edit with CSS and restored mobile. Temporary and configured key checks passed. Zero DB connections or migration checks. | Owner PASS | Use manage.py preview |
 | S03 / 2026-12-14 | §§2.1,3,15.1,24 | accounts/models.py, validators.py, forms.py, tests.py, config/settings.py, STATE.md. AbstractBaseUser, stable BigAutoField, normalized unique mobile, disabled password, separate roles and memberships. | PASS Django check and 17/17 accounts tests, zero DB connections or test DB creation. PostgreSQL enforcement deferred. | Owner PASS after preview correction | Await S04 approval |
 | S02-R1 / 2026-12-14 | S02 and S02-R1 COMPLETED AND ACCEPTED, UI-033 format only | accounts/views.py and STATE.md. Bound an empty LoginForm and customized the mobile required message for this instance. | PASS manage.py check (0 issues), manage.py test accounts (12/12 unchanged). Mobile and code normalization, invalid input, escaping, CSRF, public UI, signing, no-store, editing, no code reflection or session. Independent replay: 8/8 HTTP 400 with one alert each, zero HTTP 500. DB setup skipped, zero creation or connection attempts. | Final owner PASS on S02-R1, all criteria: desktop and 390×844, UI-032 to UI-033, correct number, RTL and LTR input, paste, leading zeros, ASCII/Persian/Arabic/mixed digits, overlength, invalid and empty errors, editable number retained, code cleared, hidden navigation, no authentication. | S03 proposal |
