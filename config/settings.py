@@ -3,7 +3,13 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 LANGUAGE_CODE = "fa"
-INSTALLED_APPS = ["django.contrib.staticfiles", "accounts"]
+INSTALLED_APPS = [
+    "django.contrib.contenttypes",
+    "django.contrib.auth",
+    "django.contrib.staticfiles",
+    "accounts",
+]
+AUTH_USER_MODEL = "accounts.User"
 STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
 TEMPLATES = [

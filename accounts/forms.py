@@ -2,8 +2,7 @@ import re
 
 from django import forms
 
-
-DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+from .validators import DIGITS, normalize_mobile
 
 
 class LoginForm(forms.Form):
@@ -22,10 +21,7 @@ class LoginForm(forms.Form):
     )
 
     def clean_mobile(self):
-        mobile = self.cleaned_data["mobile"].translate(DIGITS)
-        if not re.fullmatch(r"09[0-9]{9}", mobile):
-            raise forms.ValidationError("شماره همراه ۱۱ رقمی با ۰۹ وارد کنید.")
-        return mobile
+        return normalize_mobile(self.cleaned_data["mobile"])
 
 
 class CodeForm(forms.Form):

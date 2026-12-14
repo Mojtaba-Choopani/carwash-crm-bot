@@ -1,6 +1,10 @@
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
+from django.db import models
 from django.test import Client, SimpleTestCase
 
 from .forms import CodeForm, LoginForm
+from .models import User
 
 
 class LoginTests(SimpleTestCase):
@@ -116,3 +120,44 @@ class VerificationTests(SimpleTestCase):
                          self.client.post("/", {**self.data, "code": "12345"}),
                          self.client.post("/", {**self.data, "code": ""})):
             self.assertIn("no-store", response.headers["Cache-Control"])
+
+
+class IdentityTests(SimpleTestCase):
+    def test_mobile_identity(self):
+        self.assertIs(get_user_model(), User)
+        self.assertEqual(User.USERNAME_FIELD, "mobile")
+        self.assertIsInstance(User._meta.pk, models.BigAutoField)
+        self.assertTrue(User._meta.get_field("mobile").unique)
+        self.assertEqual(User._meta.get_field("mobile").max_length, 11)
+        self.assertEqual(
+            {field.name for field in User._meta.get_fields()},
+            {"id", "mobile", "password", "last_login", "is_active"},
+        )
+
+    def test_constraints_declared(self):
+        checks = {c.name: c.condition for c in User._meta.constraints}
+        self.assertEqual(checks["accounts_user_mobile_format"], models.Q(mobile__regex=r"^09[0-9]{9}$"))
+        self.assertIn("accounts_user_password_disabled", checks)
+
+    def test_normalization_and_stable_id(self):
+        user = User(id=42, mobile="09130000000")
+        for value in ("09120000000", "۰۹۱۲۰۰۰۰۰۰۰", "٠٩١٢٠٠٠٠٠٠٠", "0۹١20000000"):
+            with self.subTest(value=value):
+                user.mobile = value
+                user.full_clean(validate_unique=False, validate_constraints=False)
+                self.assertEqual(user.get_username(), "09120000000")
+                self.assertEqual(user.pk, 42)
+
+    def test_invalid_identity(self):
+        for value in ("", "08120000000", "0912000000", "091200000000",
+                      "09120000000 ", "09０00000000", "09-20000000", "09a20000000"):
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                User(mobile=value).clean()
+
+    def test_password_disabled(self):
+        user = User(mobile="09120000000")
+        self.assertTrue(user.is_active)
+        self.assertFalse(user.has_usable_password())
+        user.password = "invalid"
+        with self.assertRaises(ValidationError):
+            user.clean()
