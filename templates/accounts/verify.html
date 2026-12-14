@@ -1,0 +1,34 @@
+{% load static %}
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>تأیید شماره همراه</title>
+  <link rel="stylesheet" href="{% static 'css/login.css' %}">
+</head>
+<body>
+  <main>
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0"/>
+    </svg>
+    <h1>تأیید شماره همراه</h1>
+    <p>شماره واردشده <bdi dir="ltr">{{ mobile }}</bdi></p>
+    <form method="post" action="/" novalidate>
+      {% csrf_token %}
+      <input type="hidden" name="number" value="{{ number }}">
+      <label for="code">کد تأیید</label>
+      <input id="code" name="code" type="text" dir="ltr" inputmode="numeric"
+             autocomplete="one-time-code" placeholder="– – – – –" required
+             {% if form.code.errors %}aria-invalid="true" aria-describedby="code-error"{% endif %}>
+      {% if form.code.errors %}
+        <p id="code-error" role="alert">{{ form.code.errors.0 }}</p>
+      {% elif valid %}
+        <p role="status">فقط قالب پنج‌رقمی کد بررسی شد. ورود انجام نشده است.</p>
+      {% endif %}
+      <button type="submit" name="stage" value="verify">تأیید و ادامه</button>
+      <button type="submit" name="stage" value="edit" class="secondary">ویرایش شماره</button>
+    </form>
+  </main>
+</body>
+</html>

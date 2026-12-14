@@ -1,0 +1,30 @@
+{% load static %}
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ورود به اپ‌کار</title>
+  <link rel="stylesheet" href="{% static 'css/login.css' %}">
+</head>
+<body>
+  <main>
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0"/>
+    </svg>
+    <h1>ورود به اپ‌کار</h1>
+    <p>برای ورود یا ثبت‌نام، شماره همراه خود را وارد کنید.</p>
+    <form method="post" novalidate>
+      {% csrf_token %}
+      {{ form.mobile.label_tag }}
+      {{ form.mobile }}
+      {% if form.mobile.errors %}
+        <p id="id_mobile_error" role="alert">{{ form.mobile.errors.0 }}</p>
+      {% elif valid %}
+        <p role="status">قالب شماره همراه درست است.</p>
+      {% endif %}
+      <button type="submit">دریافت کد</button>
+    </form>
+  </main>
+</body>
+</html>
