@@ -1,5 +1,9 @@
 from django.urls import path
 
-from accounts.views import login
+from accounts import views
 
-urlpatterns = [path("", login, name="login")]
+urlpatterns = [
+    path("", views.login, name="login"),
+    path("welcome/", views.welcome, name="welcome"),
+    path("logout/", views.logout, name="logout"),
+]

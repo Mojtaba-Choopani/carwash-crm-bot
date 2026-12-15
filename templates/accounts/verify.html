@@ -14,7 +14,10 @@
     </svg>
     <h1>تأیید شماره همراه</h1>
     <p>شماره واردشده <bdi dir="ltr">{{ mobile }}</bdi></p>
-    {% if preview %}<p role="status">{{ preview }}</p>{% endif %}
+    {% if preview %}
+      <p role="status">{{ preview }}</p>
+      <p>کد آزمایشی است و مالکیت شماره را ثابت نمی‌کند.</p>
+    {% endif %}
     {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
     <form method="post" action="/" novalidate>
       {% csrf_token %}

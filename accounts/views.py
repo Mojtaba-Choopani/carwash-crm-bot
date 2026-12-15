@@ -1,12 +1,59 @@
+from contextlib import nullcontext
+
 from django.conf import settings
+from django.contrib import auth
+from django.contrib.auth.hashers import make_password
 from django.core import signing
-from django.shortcuts import render
+from django.db import transaction
+from django.shortcuts import redirect, render
+from django.urls import reverse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
-from django.views.decorators.http import require_http_methods
+from django.views.decorators.http import require_http_methods, require_POST, require_safe
 
 from .forms import CodeForm, LoginForm
-from .models import MobileOTP
+from .models import MobileOTP, User
+
+
+def preview_allowed(request, mobile):
+    return (
+        settings.LOCAL_OTP_PREVIEW
+        and request.META.get("REMOTE_ADDR") == "127.0.0.1"
+        and mobile in settings.PREVIEW_MOBILES
+    )
+
+
+def preview_session_guard(get_response):
+    def middleware(request):
+        # ModelBackend returns AnonymousUser when an account becomes inactive.
+        if auth.SESSION_KEY in request.session and (
+            not request.user.is_authenticated
+            or not preview_allowed(request, request.user.mobile)
+            or request.session.get("preview_mobile") != request.user.mobile
+        ):
+            auth.logout(request)
+        return get_response(request)
+    return middleware
+
+
+def safe_destination(value):
+    welcome_url = reverse("welcome")
+    return value if value in (welcome_url, welcome_url + "#start") else welcome_url
+
+
+@never_cache
+@require_safe
+def welcome(request):
+    return render(request, "accounts/welcome.html", {"signed_in": request.user.is_authenticated})
+
+
+@never_cache
+@require_POST
+def logout(request):
+    if request.user.is_authenticated and request.POST.get("confirm") != "yes":
+        return render(request, "accounts/welcome.html", {"signed_in": True, "confirm": True})
+    auth.logout(request)
+    return redirect("login")
 
 
 def invalid_stage(request):
@@ -22,7 +69,14 @@ def invalid_stage(request):
 @sensitive_variables()
 @require_http_methods(["GET", "HEAD", "POST"])
 def login(request):
+    if request.user.is_authenticated:
+        return redirect(safe_destination(request.GET.get("next")))
     if request.method != "POST":
+        if request.method == "GET" and settings.LOCAL_OTP_PREVIEW:
+            if "next" in request.GET:
+                request.session["destination"] = safe_destination(request.GET["next"])
+            elif "destination" in request.session:
+                del request.session["destination"]
         return render(request, "accounts/login.html", {"form": LoginForm()})
 
     data = request.POST
@@ -57,7 +111,20 @@ def login(request):
     code_form = CodeForm(data if action == "verify" else None)
     if action == "verify":
         if code_form.is_valid():
-            valid = MobileOTP.verify(mobile, challenge, code_form.cleaned_data["code"])
+            can_login = preview_allowed(request, mobile)
+            with transaction.atomic() if can_login else nullcontext():
+                valid = MobileOTP.verify(mobile, challenge, code_form.cleaned_data["code"])
+                if valid and can_login:
+                    # The locked OTP and unique normalized mobile serialize sign-in.
+                    user, _ = User.objects.select_for_update().get_or_create(
+                        mobile=mobile, defaults={"password": lambda: make_password(None)}
+                    )
+                    if user.is_active:
+                        destination = safe_destination(request.session.pop("destination", None))
+                        auth.login(request, user)
+                        request.session["preview_mobile"] = mobile
+                        return redirect(destination)
+                    valid = False
             if not valid:
                 code_form.add_error("code", "کد تأیید نادرست یا منقضی شده است.")
     else:

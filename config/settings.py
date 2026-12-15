@@ -7,6 +7,7 @@ LANGUAGE_CODE = "fa"
 INSTALLED_APPS = [
     "django.contrib.contenttypes",
     "django.contrib.auth",
+    "django.contrib.sessions",
     "django.contrib.staticfiles",
     "accounts",
 ]
@@ -28,8 +29,11 @@ WSGI_APPLICATION = "config.wsgi.application"
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "accounts.views.preview_session_guard",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 
@@ -51,4 +55,16 @@ LOCAL_OTP_PREVIEW = (
     and DATABASES["default"]["HOST"] == "127.0.0.1"
     and DATABASES["default"]["NAME"] == "appcarwash_dev"
     and DATABASES["default"]["USER"] == "appcarwash_app"
+    and DATABASES["default"]["PORT"] == "5454"
 )
+
+# Operator-designated synthetic identities only. Empty by default.
+PREVIEW_MOBILES = frozenset(
+    value.strip() for value in os.getenv("APPCARWASH_PREVIEW_MOBILES", "").split(",")
+    if value.strip()
+) if LOCAL_OTP_PREVIEW else frozenset()
+SESSION_ENGINE = "django.contrib.sessions.backends.db"
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+SESSION_COOKIE_SECURE = not LOCAL_OTP_PREVIEW
+SESSION_COOKIE_NAME = "appcarwash_preview" if LOCAL_OTP_PREVIEW else "sessionid"

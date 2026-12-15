@@ -20,8 +20,6 @@
       {{ form.mobile }}
       {% if form.mobile.errors %}
         <p id="id_mobile_error" role="alert">{{ form.mobile.errors.0 }}</p>
-      {% elif valid %}
-        <p role="status">قالب شماره همراه درست است.</p>
       {% endif %}
       <button type="submit">دریافت کد</button>
     </form>

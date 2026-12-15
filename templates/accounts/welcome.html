@@ -1,0 +1,84 @@
+{% load static %}
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>به اپ‌کار خوش آمدید</title>
+  <link rel="stylesheet" href="{% static 'css/login.css' %}">
+  <style>
+    main { max-width: 480px; padding: 0; background: none; border: 0; box-shadow: none; }
+    .banner { position: relative; overflow: hidden; padding: 24px 30px; border-radius: 24px;
+              background: linear-gradient(112deg,#096c78,#10354f 80%); color: white; }
+    .banner h1, .banner p { max-width: 60%; margin: 3px 0; }
+    .banner p { font-size: 13px; color: #dbf6f7; }
+    .banner svg { position: absolute; width: 42%; height: 100%; left: 2%; bottom: 0;
+                  margin: 0; padding: 0; background: none; }
+    h2 { font-size: 16px; margin: 22px 0 10px; }
+    .entry { display: flex; align-items: center; gap: 12px; padding: 15px 18px; border-radius: 18px;
+             background: white; border: 1px solid #dfe8ec; font-weight: bold; }
+    .entry svg { margin: 0; }
+    .hint { margin: 12px 0; padding: 12px 16px; border-radius: 14px; background: #e6f4f6; }
+    footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    a { color: #006e71; }
+    footer button { width: auto; margin: 0; }
+    @media (max-width: 600px) {
+      .banner { padding: 18px; border-radius: 20px; }
+      .banner h1 { font-size: 19px; }
+      .banner p { font-size: 11px; }
+      .banner svg { left: -3%; width: 45%; bottom: 12%; height: 84%; }
+      .entry { padding: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="banner">
+      <svg viewBox="0 0 330 206" aria-hidden="true">
+        <circle cx="165" cy="145" r="127" fill="#68f2dd" opacity=".1"/>
+        <circle cx="165" cy="145" r="100" fill="#68f2dd" opacity=".12"/>
+        <g stroke="#98f1e4" stroke-width="3" fill="none">
+          <circle cx="58" cy="72" r="10"/><circle cx="78" cy="47" r="5"/>
+          <circle cx="270" cy="76" r="8"/><path d="M118 22v20m-10-10h20M48 109v16m-8-8h16"/>
+        </g>
+        <ellipse cx="165" cy="183" rx="121" ry="10" fill="#10364d"/>
+        <path stroke="#0c263d" stroke-width="30" stroke-linecap="round" d="M91 150v18m148-18v18"/>
+        <path fill="#c6f4f1" d="M68 120L99 70Q106 55 124 55H206Q224 55 231 70L262 120V150Q262 166 248 166H82Q68 166 68 150Z"/>
+        <path fill="#153e59" d="M94 102L113 66H217L236 102Z"/>
+        <path fill="#28607b" d="M136 66h36l-36 36h-36Z"/>
+        <path fill="white" d="M82 108Q165 96 248 108L230 122H100Z"/>
+        <path stroke="#166478" stroke-width="14" stroke-linecap="round" d="M86 129l27 5m131-5-27 5M130 151h70"/>
+        <path stroke="white" stroke-width="5" stroke-linecap="round" d="M86 128l25 5m133-5-25 5"/>
+      </svg>
+      <h1>به اپ‌کار خوش آمدید</h1>
+      <p>مدیریت مشتریان کارواش</p>
+    </header>
+    <h2 id="start">شروع همکاری</h2>
+    <div class="entry" aria-disabled="true">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0"/>
+      </svg>
+      درخواست بازاریابی
+    </div>
+    <p class="hint">برای ثبت‌نام مشتری، کد QR کارواش را با دوربین گوشی اسکن کنید. مدیران از طریق لینک دعوت وارد می‌شوند.</p>
+    <footer>
+      {% if confirm %}
+        <p>آیا می‌خواهید از حساب خارج شوید؟</p>
+        <a href="{% url 'welcome' %}">انصراف</a>
+        <form method="post" action="{% url 'logout' %}">
+          {% csrf_token %}
+          <button type="submit" name="confirm" value="yes">خروج</button>
+        </form>
+      {% elif signed_in %}
+        <span>ورود آزمایشی</span>
+        <form method="post" action="{% url 'logout' %}">
+          {% csrf_token %}
+          <button type="submit" class="secondary">خروج از حساب</button>
+        </form>
+      {% else %}
+        <a href="{% url 'login' %}?next={% url 'welcome' %}">ورود به اپ‌کار</a>
+      {% endif %}
+    </footer>
+  </main>
+</body>
+</html>

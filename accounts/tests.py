@@ -1,7 +1,9 @@
 from datetime import timedelta
 from unittest.mock import patch
 
-from django.contrib.auth import get_user_model
+from django.conf import settings
+from django.contrib.auth import SESSION_KEY, get_user_model
+from django.contrib.sessions.models import Session
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import IntegrityError, connection, models, transaction
 from django.test import Client, SimpleTestCase, TestCase, override_settings
@@ -84,7 +86,7 @@ class LoginTests(SimpleTestCase):
         issue.assert_called_once_with("09120000000")
 
 
-@override_settings(LOCAL_OTP_PREVIEW=True)
+@override_settings(LOCAL_OTP_PREVIEW=True, PREVIEW_MOBILES=frozenset())
 class VerificationTests(TestCase):
     def setUp(self):
         with patch("accounts.models.secrets.randbelow", return_value=1234):
@@ -124,7 +126,7 @@ class VerificationTests(TestCase):
             self.assertNotContains(response, value)
             self.assertNotContains(response, "07654")
             self.assertNotIn("sessionid", self.client.cookies)
-            self.assertFalse(hasattr(response.wsgi_request, "user"))
+            self.assertTrue(response.wsgi_request.user.is_anonymous)
             self.assertNotIn("Location", response.headers)
             if len(value) == 5:
                 self.assertContains(response, "نادرست")
@@ -208,6 +210,124 @@ class VerificationTests(TestCase):
                          self.client.post("/", {**self.data, "code": "12345"}),
                          self.client.post("/", {**self.data, "code": ""})):
             self.assertIn("no-store", response.headers["Cache-Control"])
+
+
+class WelcomeTests(SimpleTestCase):
+    def test_guest_welcome(self):
+        response = self.client.get("/welcome/")
+        for text in ("به اپ‌کار خوش آمدید", "شروع همکاری", "درخواست بازاریابی", "کد QR"):
+            self.assertContains(response, text)
+        self.assertNotContains(response, "خروج از حساب")
+        self.assertIn("no-store", response.headers["Cache-Control"])
+
+    def test_logout_requires_post(self):
+        self.assertEqual(self.client.get("/logout/").status_code, 405)
+
+
+@override_settings(LOCAL_OTP_PREVIEW=True, PREVIEW_MOBILES={"09120000000"})
+class PreviewLoginTests(TestCase):
+    mobile = "09120000000"
+
+    def issue(self):
+        with patch("accounts.models.secrets.randbelow", return_value=1234):
+            page = self.client.post("/", {"mobile": "۰۹۱۲۰۰۰۰۰۰۰"})
+        return {"stage": "verify", "number": page.context["number"], "code": "۰۱۲۳۴"}
+
+    def test_creation_rotation_and_destination(self):
+        self.client.get("/", {"next": "/welcome/#start"})
+        old_key = self.client.session.session_key
+        data = self.issue()
+        self.client.post("/", {**data, "stage": "edit"})
+        self.client.post("/", {**data, "stage": "resend"})
+        self.client.post("/", {**data, "code": "99999"})
+        self.assertFalse(User.objects.exists())
+        response = self.client.post("/", data)
+        self.assertRedirects(response, "/welcome/#start", fetch_redirect_response=False)
+        user = User.objects.get()
+        self.assertEqual(user.mobile, self.mobile)
+        self.assertFalse(user.has_usable_password())
+        self.assertEqual(self.client.session[SESSION_KEY], str(user.pk))
+        self.assertNotIn("destination", self.client.session)
+        self.assertNotEqual(self.client.session.session_key, old_key)
+        self.assertFalse(Session.objects.filter(pk=old_key).exists())
+        self.assertContains(self.client.get("/welcome/"), "خروج از حساب")
+        self.assertNotIn("Location", Client().post("/", data).headers)
+
+    def test_existing_user_and_external_redirect(self):
+        user = User.objects.create(mobile=self.mobile)
+        self.client.get("/", {"next": "//example.org/"})
+        response = self.client.post("/", self.issue())
+        self.assertRedirects(response, "/welcome/")
+        self.assertEqual(User.objects.get().pk, user.pk)
+        self.assertEqual(self.client.session[SESSION_KEY], str(user.pk))
+
+    def test_unique_collision_reuses_winning_account(self):
+        # Simulate the first lookup missing a concurrent winner. PostgreSQL
+        # enforces uniqueness on the actual INSERT and Django retries the lookup.
+        winner = User.objects.create(mobile=self.mobile)
+        data = self.issue()
+        original = models.QuerySet.get
+        missed = False
+
+        def first_lookup(query, *args, **kwargs):
+            nonlocal missed
+            if query.model is User and not missed and kwargs.get("mobile") == self.mobile:
+                missed = True
+                raise User.DoesNotExist
+            return original(query, *args, **kwargs)
+
+        with patch.object(models.QuerySet, "get", first_lookup):
+            response = self.client.post("/", data)
+        self.assertTrue(missed)
+        self.assertRedirects(response, "/welcome/")
+        self.assertEqual(User.objects.get().pk, winner.pk)
+        self.assertEqual(self.client.session[SESSION_KEY], str(winner.pk))
+
+    def test_inactive_account_consumes_code_without_login(self):
+        user = User.objects.create(mobile=self.mobile, is_active=False)
+        data = self.issue()
+        self.assertContains(self.client.post("/", data), "نادرست")
+        self.assertFalse(MobileOTP.objects.get().digest)
+        self.assertNotIn(SESSION_KEY, self.client.session)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+        self.assertIsNone(user.last_login)
+
+    def test_deactivation_invalidates_session(self):
+        self.client.post("/", self.issue())
+        key = self.client.session.session_key
+        User.objects.filter(mobile=self.mobile).update(is_active=False)
+        self.assertNotContains(self.client.get("/welcome/"), "خروج از حساب")
+        self.assertFalse(Session.objects.filter(pk=key).exists())
+
+    def test_production_and_nonlocal_verify_cannot_login(self):
+        data = self.issue()
+        with override_settings(LOCAL_OTP_PREVIEW=False):
+            self.client.post("/", data)
+        self.assertFalse(User.objects.exists())
+        self.assertNotIn(SESSION_KEY, self.client.session)
+        MobileOTP.objects.filter(mobile=self.mobile).update(sent_at=None)
+        self.client.post("/", self.issue(), REMOTE_ADDR="192.0.2.1")
+        self.assertFalse(User.objects.exists())
+        self.assertNotIn(SESSION_KEY, self.client.session)
+
+    def test_session_requires_current_preview_permission(self):
+        self.client.post("/", self.issue())
+        with override_settings(PREVIEW_MOBILES=frozenset()):
+            self.assertNotContains(self.client.get("/welcome/"), "خروج از حساب")
+        self.assertNotIn(SESSION_KEY, self.client.session)
+
+    def test_logout_confirmation_csrf_and_replay(self):
+        self.client.post("/", self.issue())
+        key = self.client.session.session_key
+        strict = Client(enforce_csrf_checks=True)
+        strict.cookies[settings.SESSION_COOKIE_NAME] = key
+        self.assertEqual(strict.post("/logout/", {"confirm": "yes"}).status_code, 403)
+        self.assertContains(self.client.post("/logout/"), "انصراف")
+        self.assertContains(self.client.get("/welcome/"), "خروج از حساب")
+        self.assertRedirects(self.client.post("/logout/", {"confirm": "yes"}), "/")
+        self.assertFalse(Session.objects.filter(pk=key).exists())
+        self.assertNotContains(strict.get("/welcome/"), "خروج از حساب")
 
 
 class IdentityTests(SimpleTestCase):
