@@ -14,6 +14,8 @@
     </svg>
     <h1>تأیید شماره همراه</h1>
     <p>شماره واردشده <bdi dir="ltr">{{ mobile }}</bdi></p>
+    {% if preview %}<p role="status">{{ preview }}</p>{% endif %}
+    {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
     <form method="post" action="/" novalidate>
       {% csrf_token %}
       <input type="hidden" name="number" value="{{ number }}">
@@ -24,9 +26,10 @@
       {% if form.code.errors %}
         <p id="code-error" role="alert">{{ form.code.errors.0 }}</p>
       {% elif valid %}
-        <p role="status">فقط قالب پنج‌رقمی کد بررسی شد. ورود انجام نشده است.</p>
+        <p role="status">کد درست است. ورود انجام نشده است.</p>
       {% endif %}
       <button type="submit" name="stage" value="verify">تأیید و ادامه</button>
+      <button type="submit" name="stage" value="resend" class="secondary">ارسال مجدد کد</button>
       <button type="submit" name="stage" value="edit" class="secondary">ویرایش شماره</button>
     </form>
   </main>

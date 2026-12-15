@@ -1,11 +1,15 @@
+from datetime import timedelta
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import IntegrityError, connection, models, transaction
-from django.test import Client, SimpleTestCase, TestCase
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.test.runner import DiscoverRunner
+from django.test.utils import CaptureQueriesContext
 
 from .forms import CodeForm, LoginForm
-from .models import User
+from .models import MobileOTP, User
 
 
 class PostgreSQLRunner(DiscoverRunner):
@@ -60,7 +64,9 @@ class LoginTests(SimpleTestCase):
         self.assertNotContains(response, "<script>")
         self.assertNotContains(response, 'role="status"')
 
-    def test_csrf_and_validation_boundary(self):
+    @patch("accounts.views.MobileOTP.issue", return_value=("challenge", None, True))
+    @patch("accounts.views.MobileOTP.verify", return_value=False)
+    def test_csrf_and_validation_boundary(self, verify, issue):
         client = Client(enforce_csrf_checks=True)
         page = client.get("/")
         self.assertContains(page, 'name="csrfmiddlewaretoken"')
@@ -73,12 +79,16 @@ class LoginTests(SimpleTestCase):
         post = {"stage": "verify", "number": response.context["number"], "code": "01234"}
         self.assertEqual(client.post("/", post).status_code, 403)
         post["csrfmiddlewaretoken"] = data["csrfmiddlewaretoken"]
-        self.assertContains(client.post("/", post), "فقط قالب")
+        self.assertContains(client.post("/", post), "نادرست")
+        verify.assert_called_once_with("09120000000", "challenge", "01234")
+        issue.assert_called_once_with("09120000000")
 
 
-class VerificationTests(SimpleTestCase):
+@override_settings(LOCAL_OTP_PREVIEW=True)
+class VerificationTests(TestCase):
     def setUp(self):
-        self.page = self.client.post("/", {"mobile": "۰۹۱۲۰۰۰۰۰۰۰"})
+        with patch("accounts.models.secrets.randbelow", return_value=1234):
+            self.page = self.client.post("/", {"mobile": "۰۹۱۲۰۰۰۰۰۰۰"})
         self.data = {"stage": "verify", "number": self.page.context["number"]}
 
     def test_input(self):
@@ -86,7 +96,9 @@ class VerificationTests(SimpleTestCase):
                      'inputmode="numeric"', 'autocomplete="one-time-code"',
                      "ویرایش شماره", "09120000000"):
             self.assertContains(self.page, text)
-        for text in ("maxlength", "<nav", "<script", "ارسال مجدد", 'role="alert"'):
+        self.assertContains(self.page, "ارسال مجدد")
+        self.assertContains(self.page, "کد تأیید برای شماره موبایل 09120000000 برابر است با 01234")
+        for text in ("maxlength", "<nav", "<script", 'role="alert"'):
             self.assertNotContains(self.page, text)
 
     def test_normalization(self):
@@ -105,7 +117,7 @@ class VerificationTests(SimpleTestCase):
                 self.assertNotContains(response, 'role="status"')
         self.assertContains(self.client.post("/", self.data), "کد تأیید را وارد کنید.")
 
-    def test_format_only_no_reflection_or_session(self):
+    def test_no_reflection_or_session(self):
         for value in ("۰۷٦54", "87654", "87654X"):
             response = self.client.post("/", {**self.data, "code": value})
             self.assertTemplateUsed(response, "accounts/verify.html")
@@ -115,7 +127,59 @@ class VerificationTests(SimpleTestCase):
             self.assertFalse(hasattr(response.wsgi_request, "user"))
             self.assertNotIn("Location", response.headers)
             if len(value) == 5:
-                self.assertContains(response, "ورود انجام نشده است.")
+                self.assertContains(response, "نادرست")
+
+    def test_single_use_and_row_lock(self):
+        otp = MobileOTP.objects.get()
+        self.assertEqual(len(otp.digest), 64)
+        self.assertEqual(otp.digest, otp.code_digest("01234"))
+        self.assertFalse(MobileOTP.verify("09130000000", otp.challenge, "01234"))
+        post = {**self.data, "code": "۰۱۲۳۴"}
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.post("/", post)
+        self.assertTrue(any("FOR UPDATE" in q["sql"] for q in queries))
+        self.assertContains(response, "کد درست است")
+        self.assertNotIn("sessionid", self.client.cookies)
+        self.assertFalse(User.objects.exists())
+        self.assertContains(self.client.post("/", post), "نادرست")
+        self.assertFalse(MobileOTP.objects.get().digest)
+
+    def test_five_failures(self):
+        for _ in range(5):
+            self.client.post("/", {**self.data, "code": "99999"})
+        self.assertContains(self.client.post("/", {**self.data, "code": "01234"}), "نادرست")
+        self.assertEqual(MobileOTP.objects.get().failures, 5)
+
+    def test_expiry_resend_and_stale_challenge(self):
+        otp = MobileOTP.objects.get()
+        resend = {**self.data, "stage": "resend"}
+        boundary = otp.sent_at + timedelta(minutes=5)
+        with patch("accounts.models.timezone.now", return_value=boundary - timedelta(microseconds=1)):
+            for data in (resend, {"mobile": otp.mobile}):
+                response = self.client.post("/", data)
+                self.assertContains(response, "پس از ارسال قبلی")
+                self.assertIsNone(response.context["preview"])
+        with patch("accounts.models.timezone.now", return_value=boundary):
+            self.assertFalse(MobileOTP.verify(otp.mobile, otp.challenge, "01234"))
+            with patch("accounts.models.secrets.randbelow", return_value=1234):
+                new = self.client.post("/", resend)
+            self.assertNotEqual(new.context["number"], self.data["number"])
+            self.assertFalse(MobileOTP.verify(otp.mobile, otp.challenge, "01234"))
+            self.assertTrue(MobileOTP.verify(otp.mobile, MobileOTP.objects.get().challenge, "01234"))
+
+    @override_settings(LOCAL_OTP_PREVIEW=False)
+    def test_delivery_disabled(self):
+        response = self.client.post("/", {"mobile": "09130000000"})
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(MobileOTP.objects.filter(mobile="09130000000").exists())
+        with patch("accounts.models.send_sms", return_value="PRIVATE"):
+            response = self.client.post("/", {"mobile": "09130000000"})
+            self.assertNotContains(response, "PRIVATE")
+
+    def test_remote_preview_blocked(self):
+        response = self.client.post("/", {"mobile": "09130000000"}, REMOTE_ADDR="192.0.2.1")
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(MobileOTP.objects.filter(mobile="09130000000").exists())
 
     def test_stage_integrity(self):
         number = self.data["number"]

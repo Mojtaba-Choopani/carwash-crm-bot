@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -44,3 +45,10 @@ DATABASES = {
         "TEST": {"NAME": "appcarwash_test"},
     }
 }
+
+LOCAL_OTP_PREVIEW = (
+    sys.argv[1:2] == ["preview"]
+    and DATABASES["default"]["HOST"] == "127.0.0.1"
+    and DATABASES["default"]["NAME"] == "appcarwash_dev"
+    and DATABASES["default"]["USER"] == "appcarwash_app"
+)

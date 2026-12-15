@@ -1,7 +1,14 @@
+import hmac
+import secrets
+from datetime import timedelta
+
+from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.hashers import UNUSABLE_PASSWORD_PREFIX
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
+from django.utils import timezone
+from django.views.decorators.debug import sensitive_variables
 
 from .validators import normalize_mobile
 
@@ -47,3 +54,58 @@ class User(AbstractBaseUser):
     def save(self, *args, **kwargs):
         self.clean()
         super().save(*args, **kwargs)
+
+
+class MobileOTP(models.Model):
+    mobile = models.CharField(max_length=11, primary_key=True)
+    challenge = models.CharField(max_length=32)
+    digest = models.CharField(max_length=64)
+    sent_at = models.DateTimeField(null=True)
+    failures = models.PositiveSmallIntegerField(default=0)
+
+    interval = timedelta(minutes=5)
+
+    @sensitive_variables()
+    def code_digest(self, code):
+        payload = f"mobile-otp:{self.mobile}:{self.challenge}:{code}".encode()
+        return hmac.digest(settings.SECRET_KEY.encode(), payload, "sha256").hex()
+
+    @classmethod
+    @transaction.atomic
+    @sensitive_variables()
+    def issue(cls, mobile):
+        otp, _ = cls.objects.select_for_update().get_or_create(mobile=mobile)
+        if otp.sent_at and timezone.now() < otp.sent_at + cls.interval:
+            return otp.challenge, None, False
+        otp.challenge = secrets.token_hex(16)
+        code = f"{secrets.randbelow(100000):05d}"
+        otp.digest = otp.code_digest(code)
+        otp.failures = 0
+        preview = send_sms(mobile, f"کد تأیید برای شماره موبایل {mobile} برابر است با {code}")
+        otp.sent_at = timezone.now()
+        otp.save()
+        return otp.challenge, preview, True
+
+    @classmethod
+    @transaction.atomic
+    @sensitive_variables()
+    def verify(cls, mobile, challenge, code):
+        otp = cls.objects.select_for_update().filter(mobile=mobile).first()
+        if (not otp or otp.challenge != challenge or not otp.digest or not otp.sent_at
+                or otp.failures >= 5 or timezone.now() >= otp.sent_at + cls.interval):
+            return False
+        if not hmac.compare_digest(otp.digest, otp.code_digest(code)):
+            otp.failures += 1
+            otp.save(update_fields=["failures"])
+            return False
+        otp.digest = ""
+        otp.save(update_fields=["digest"])
+        return True
+
+
+@sensitive_variables()
+def send_sms(mobile, text):
+    # A future provider should send text and return None on success.
+    if settings.LOCAL_OTP_PREVIEW:
+        return text
+    raise NotImplementedError("SMS delivery is disabled.")
