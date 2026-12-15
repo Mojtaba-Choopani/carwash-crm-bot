@@ -3,6 +3,7 @@ from contextlib import nullcontext
 from django.conf import settings
 from django.contrib import auth
 from django.contrib.auth.hashers import make_password
+from django.contrib.auth.decorators import login_required
 from django.core import signing
 from django.db import transaction
 from django.shortcuts import redirect, render
@@ -11,8 +12,8 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_http_methods, require_POST, require_safe
 
-from .forms import CodeForm, LoginForm
-from .models import MobileOTP, User
+from .forms import CodeForm, LoginForm, MarketerApplicationForm
+from .models import MarketerRequest, MobileOTP, User
 
 
 def preview_allowed(request, mobile):
@@ -38,13 +39,40 @@ def preview_session_guard(get_response):
 
 def safe_destination(value):
     welcome_url = reverse("welcome")
-    return value if value in (welcome_url, welcome_url + "#start") else welcome_url
+    allowed = (welcome_url, welcome_url + "#start", reverse("marketer_application"))
+    return value if value in allowed else welcome_url
 
 
 @never_cache
 @require_safe
 def welcome(request):
     return render(request, "accounts/welcome.html", {"signed_in": request.user.is_authenticated})
+
+
+@never_cache
+@require_http_methods(["GET", "HEAD", "POST"])
+@login_required(login_url="login")
+@sensitive_post_parameters()
+def marketer_application(request):
+    form = MarketerApplicationForm(request.POST if request.method == "POST" else None)
+    context = {"form": form, "mobile": request.user.mobile}
+    template = "accounts/marketer_application.html"
+    fields = set(request.POST) - {"csrfmiddlewaretoken"}
+    if ("mobile" in request.GET or request.FILES or fields - set(form.fields)
+            or any(len(request.POST.getlist(key)) != 1 for key in fields)):
+        context["invalid"] = True
+        return render(request, template, context, status=400)
+
+    lookup = {"user": request.user, "status": MarketerRequest.Status.PENDING}
+    if form.is_valid():
+        # A concurrent submission resolves to the same pending row. Never overwrite its snapshot.
+        MarketerRequest.objects.get_or_create(
+            **lookup,
+            defaults={**form.cleaned_data, "mobile": request.user.mobile},
+        )
+        return redirect("marketer_application")
+    context["pending"] = MarketerRequest.objects.filter(**lookup).exists()
+    return render(request, template, context)
 
 
 @never_cache

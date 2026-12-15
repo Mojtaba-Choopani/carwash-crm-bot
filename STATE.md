@@ -1,6 +1,6 @@
 # AppCarwash | Current handoff
 
-Phase 1 v1.3 · S00 through S06 including S02-R1 and local preview COMPLETED AND ACCEPTED
+Phase 1 v1.3 · S00 through S07 including S02-R1 and local preview COMPLETED AND ACCEPTED
 Accepted: Python, PostgreSQL, VS Code, Django 5.2 LTS, server-rendered templates, plain CSS, minimal JavaScript and psycopg 3.
 Source: reference/phase1.md and reference/ui/ (design preview only).
 Baseline: public mobile entry and server-side five-digit OTP verification at /. PostgreSQL enforces normalized mobile uniqueness, mobile format and disabled passwords. Local OTP display does not prove mobile ownership.
@@ -23,16 +23,17 @@ Run `python manage.py preview` from the project root with the project virtual en
 ```
 
 ## Resume here
-S05 checkpoint 60c6d9d accepted with 26/26 tests and final manual PASS. S06 accepted on 2026-12-15. Owner confirmed 36/36 tests and final manual PASS including the centered 480px maximum width for UI-001. Stop before S07.
+S06 checkpoint ea294f4 accepted with 36/36 tests and final manual PASS including the centered 480px maximum width for UI-001. S07 accepted on 2026-12-15. Owner confirmed 45/45 tests and final manual PASS for the marketer application. Stop before S08.
 S00 through S02-R1 accepted (ec6ebd2). S03 mobile identity and database-free preview accepted (fb594b6).
 
-Deferred: real SMS, production authentication, role dashboards, invitation and QR destinations (§3.2), marketer application and broader abuse protection. Only UI-001 and its start section are valid return targets. Preview proves no mobile ownership.
+Deferred: real SMS, production authentication, role dashboards, invitation and QR destinations (§3.2), active marketer checks until role models exist, Super Admin review and broader abuse protection. Return targets are UI-001, its start section and UI-002. Preview proves no mobile ownership.
 
 ## Recovery record
 Keep this summary current. Replace pending commands with verified local commands after approval. Keep the latest gate, revision, blockers and next action visible. Record one compact row per slice, using Git for older details where available. Never store personal data, credentials or standing permissions.
 
 | Slice / date | Requirement / UI | Paths and rationale / cost | Commands and results / security | Manual result + revision | Next |
 |---|---|---|---|---|---|
+| S07 / 2026-12-15 | §§4.1,22,23 T01,27, UI-001/002 | accounts/{models,forms,views,tests}.py, accounts/migrations/0003_marketerrequest.py, config/urls.py, templates/accounts/{welcome,marketer_application}.html, STATE.md | Authenticated mobile snapshot, one pending row per user, no expiry or role grant. Requires SELECT and INSERT on accounts_marketerrequest and USAGE on accounts_marketerrequest_id_seq. Django check PASS. Owner reported 45/45 tests PASS on isolated appcarwash_test. | Final owner manual PASS on /marketer/apply/ | Stop |
 | S06 / 2026-12-15 | §§3,21.3,22, UI-001/032/033 and logout | config/settings.py, config/urls.py, accounts/views.py, accounts/tests.py, templates/accounts/{login,verify,welcome}.html, STATE.md | Django DB sessions, allowlisted local login, unique mobile, inactive session invalidation and confirmed POST logout. Django check PASS. Owner reported 36/36 tests PASS on isolated appcarwash_test. | Final owner manual PASS including UI-001 at 480px maximum width | Stop |
 | S05 / 2026-12-15 | UI-032/033, §3.1, T11/T12 | accounts/models.py, accounts/views.py, accounts/tests.py, accounts/migrations/0002_mobileotp.py, config/settings.py, templates/accounts/verify.html, STATE.md | HMAC per mobile and challenge, row locking, single use, five failed attempts, five-minute expiry and cooldown. Django check PASS. Owner reported 26/26 tests PASS on isolated appcarwash_test. No SMS provider or login. | Final owner manual PASS on S05 | Stop |
 | S04 / 2026-12-15 | PostgreSQL integration, §§2.1,3,15.1,24 | accounts/migrations/{__init__,0001_initial}.py, accounts/tests.py, config/settings.py, STATE.md | Owner confirmed PostgreSQL 18 on 127.0.0.1:5454, two databases and three restricted roles. PASS test target verification, migrations on appcarwash_dev as appcarwash_migrator and runtime permissions for appcarwash_app. PASS 21/21 on isolated appcarwash_test with keepdb, including persistence, stable ID, normalized uniqueness, mobile and password checks and rollback. | Owner accepted S04. No UI change. | Stop |

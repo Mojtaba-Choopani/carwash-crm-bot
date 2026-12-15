@@ -56,6 +56,29 @@ class User(AbstractBaseUser):
         super().save(*args, **kwargs)
 
 
+class MarketerRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "Pending", "در انتظار بررسی"
+        APPROVED = "Approved", "تأیید شده"
+        REJECTED = "Rejected", "رد شده"
+
+    id = models.BigAutoField(primary_key=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    first_name = models.CharField(max_length=150)
+    last_name = models.CharField(max_length=150)
+    mobile = models.CharField(max_length=11)
+    submitted_at = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.PENDING)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user"], condition=models.Q(status="Pending"),
+                name="one_pending_marketer_request_per_user",
+            ),
+        ]
+
+
 class MobileOTP(models.Model):
     mobile = models.CharField(max_length=11, primary_key=True)
     challenge = models.CharField(max_length=32)

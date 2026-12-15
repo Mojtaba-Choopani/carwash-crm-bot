@@ -24,6 +24,19 @@ class LoginForm(forms.Form):
         return normalize_mobile(self.cleaned_data["mobile"])
 
 
+class MarketerApplicationForm(forms.Form):
+    first_name = forms.CharField(
+        label="نام", max_length=150,
+        error_messages={"required": "نام را وارد کنید.", "max_length": "نام حداکثر ۱۵۰ نویسه است."},
+        widget=forms.TextInput(attrs={"autocomplete": "given-name", "placeholder": "نام خود را وارد کنید"}),
+    )
+    last_name = forms.CharField(
+        label="نام خانوادگی", max_length=150,
+        error_messages={"required": "نام خانوادگی را وارد کنید.", "max_length": "نام خانوادگی حداکثر ۱۵۰ نویسه است."},
+        widget=forms.TextInput(attrs={"autocomplete": "family-name", "placeholder": "نام خانوادگی خود را وارد کنید"}),
+    )
+
+
 class CodeForm(forms.Form):
     code = forms.CharField(
         strip=False,

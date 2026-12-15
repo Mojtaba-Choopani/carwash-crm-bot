@@ -1,0 +1,54 @@
+{% load static %}
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>درخواست بازاریابی | اپ‌کار</title>
+  <link rel="stylesheet" href="{% static 'css/login.css' %}">
+  <style>
+    main { max-width: 480px; background: none; border: 0; box-shadow: none; padding: 0; }
+    a { color: #006e71; display: inline-flex; align-items: center; min-height: 44px; }
+    h1 { margin: 0 0 18px; }
+    section { padding: 20px; background: white; border: 1px solid #dfe8ec;
+              border-radius: 18px; box-shadow: 0 3px 7px #102f4604; }
+    h2 { margin: 0 0 12px; padding-bottom: 12px; border-bottom: 1px solid #dfe8ec; font-size: 17px; }
+    label { margin-top: 12px; }
+    input[type="text"] { text-align: right; }
+    input[readonly] { background: #f4f7fa; }
+    [role="status"] { padding: 14px; border-radius: 12px; background: #e6f7f1; }
+    @media (max-width: 600px) { section { padding: 15px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <a href="{% url 'welcome' %}#start">بازگشت</a>
+    <h1>همکاری با اپ‌کار</h1>
+    <section>
+      <h2>درخواست بازاریابی</h2>
+      {% if pending %}
+        <div role="status">
+          <strong>درخواست شما ثبت شده است.</strong>
+          <p>وضعیت درخواست: در انتظار بررسی</p>
+        </div>
+      {% else %}
+        <p>لطفاً اطلاعات زیر رو تکمیل کن.</p>
+        {% if invalid %}<p role="alert">اطلاعات ارسالی معتبر نیست. شماره همراه از حساب شما دریافت می‌شود.</p>{% endif %}
+        <form method="post" action="{% url 'marketer_application' %}" novalidate>
+          {% csrf_token %}
+          {% for field in form %}
+            {{ field.label_tag }}
+            {{ field }}
+            {% if field.errors %}
+              <p id="{{ field.auto_id }}_error" role="alert">{{ field.errors.0 }}</p>
+            {% endif %}
+          {% endfor %}
+          <label for="mobile">شماره همراه</label>
+          <input type="tel" id="mobile" dir="ltr" value="{{ mobile }}" readonly>
+          <button type="submit">ثبت درخواست</button>
+        </form>
+      {% endif %}
+    </section>
+  </main>
+</body>
+</html>

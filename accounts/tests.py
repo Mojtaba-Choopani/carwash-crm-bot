@@ -10,8 +10,8 @@ from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.test.runner import DiscoverRunner
 from django.test.utils import CaptureQueriesContext
 
-from .forms import CodeForm, LoginForm
-from .models import MobileOTP, User
+from .forms import CodeForm, LoginForm, MarketerApplicationForm
+from .models import MarketerRequest, MobileOTP, User
 
 
 class PostgreSQLRunner(DiscoverRunner):
@@ -330,6 +330,116 @@ class PreviewLoginTests(TestCase):
         self.assertNotContains(strict.get("/welcome/"), "خروج از حساب")
 
 
+class ApplicationFormTests(SimpleTestCase):
+    def test_guest_route_and_entry(self):
+        self.assertContains(self.client.get("/welcome/"), 'href="/marketer/apply/"')
+        for response in (self.client.get("/marketer/apply/"), self.client.post("/marketer/apply/")):
+            self.assertRedirects(response, "/?next=/marketer/apply/", fetch_redirect_response=False)
+            self.assertIn("no-store", response.headers["Cache-Control"])
+
+    def test_required_names_and_limits(self):
+        for value in (" ", "", "ا" * 151):
+            form = MarketerApplicationForm({"first_name": value, "last_name": value})
+            self.assertEqual(set(form.errors), {"first_name", "last_name"})
+
+
+@override_settings(LOCAL_OTP_PREVIEW=True, PREVIEW_MOBILES={"09120000000"})
+class MarketerApplicationTests(TestCase):
+    url = "/marketer/apply/"
+    data = {"first_name": "  سارا ", "last_name": " حسینی "}
+
+    def setUp(self):
+        self.client.get(self.url, follow=True)
+        with patch("accounts.models.secrets.randbelow", return_value=1234):
+            page = self.client.post("/", {"mobile": "09120000000"})
+        response = self.client.post("/", {
+            "stage": "verify", "number": page.context["number"], "code": "01234",
+        })
+        self.assertRedirects(response, self.url, fetch_redirect_response=False)
+        self.user = User.objects.get(mobile="09120000000")
+
+    def test_submit_and_reopen(self):
+        page = self.client.get(self.url)
+        self.assertContains(page, 'dir="ltr" value="09120000000" readonly')
+        self.assertNotContains(page, 'name="mobile"')
+        session_key = self.client.session.session_key
+        response = self.client.post(self.url, self.data, follow=True)
+        self.assertContains(response, "درخواست شما ثبت شده است.")
+        self.assertContains(response, "در انتظار بررسی")
+        self.assertNotContains(response, "<form")
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        self.client.post(self.url, {**self.data, "first_name": "دیگر"})
+        row = MarketerRequest.objects.get()
+        self.assertEqual((row.user_id, row.mobile), (self.user.pk, self.user.mobile))
+        self.assertEqual((row.first_name, row.last_name, row.status), ("سارا", "حسینی", "Pending"))
+        self.assertIsNotNone(row.submitted_at)
+        self.assertEqual(self.client.session.session_key, session_key)
+        self.assertContains(self.client.get(self.url), "در انتظار بررسی")
+
+    def test_reject_tampering_and_csrf(self):
+        for extra in ({"mobile": "09130000000"}, {"mobile": self.user.mobile},
+                      {"user_id": 42}, {"status": "Approved"}, {"first_name": ["الف", "ب"]}):
+            self.assertEqual(self.client.post(self.url, {**self.data, **extra}).status_code, 400)
+        self.assertEqual(self.client.post(self.url + "?mobile=09130000000", self.data).status_code, 400)
+        strict = Client(enforce_csrf_checks=True)
+        strict.cookies[settings.SESSION_COOKIE_NAME] = self.client.session.session_key
+        self.assertEqual(strict.post(self.url, self.data).status_code, 403)
+        self.assertFalse(MarketerRequest.objects.exists())
+
+    def test_invalid_names_are_escaped(self):
+        response = self.client.post(self.url, {"first_name": "<script>", "last_name": "  "})
+        self.assertContains(response, "نام خانوادگی را وارد کنید.")
+        self.assertNotContains(response, "<script>")
+        self.assertFalse(MarketerRequest.objects.exists())
+
+    def test_history_snapshot_and_no_expiration(self):
+        self.client.post(self.url, self.data)
+        first = MarketerRequest.objects.get()
+        MarketerRequest.objects.filter(pk=first.pk).update(submitted_at=first.submitted_at - timedelta(days=365))
+        self.assertContains(self.client.get(self.url), "در انتظار بررسی")
+        MarketerRequest.objects.filter(pk=first.pk).update(status=MarketerRequest.Status.REJECTED)
+        self.client.post(self.url, {**self.data, "first_name": "مریم"})
+        self.assertEqual(MarketerRequest.objects.count(), 2)
+        User.objects.filter(pk=self.user.pk).update(mobile="09130000000")
+        first.refresh_from_db()
+        self.assertEqual((first.first_name, first.mobile, first.status), ("سارا", "09120000000", "Rejected"))
+
+    def test_database_uniqueness_and_user_isolation(self):
+        other = User.objects.create(mobile="09130000000")
+        MarketerRequest.objects.create(user=other, mobile=other.mobile, **self.data)
+        self.assertContains(self.client.get(self.url), "ثبت درخواست")
+        self.client.post(self.url, self.data)
+        with self.assertRaises(IntegrityError) as error, transaction.atomic():
+            MarketerRequest.objects.create(user=self.user, mobile=self.user.mobile, **self.data)
+        self.assertEqual(error.exception.__cause__.diag.constraint_name, "one_pending_marketer_request_per_user")
+        self.assertEqual(MarketerRequest.objects.count(), 2)
+
+    def test_concurrent_insert_collision(self):
+        # Simulate another submission winning between the initial lookup and INSERT.
+        self.client.post(self.url, self.data)
+        original = models.QuerySet.get
+        missed = False
+
+        def miss_once(query, *args, **kwargs):
+            nonlocal missed
+            if query.model is MarketerRequest and not missed:
+                missed = True
+                raise MarketerRequest.DoesNotExist
+            return original(query, *args, **kwargs)
+
+        with patch.object(models.QuerySet, "get", miss_once):
+            response = self.client.post(self.url, {**self.data, "first_name": "دیگر"})
+        self.assertTrue(missed)
+        self.assertRedirects(response, self.url)
+        self.assertEqual(MarketerRequest.objects.get().first_name, "سارا")
+
+    def test_inactive_session_cannot_apply(self):
+        User.objects.filter(pk=self.user.pk).update(is_active=False)
+        self.assertRedirects(self.client.post(self.url, self.data), "/?next=/marketer/apply/",
+                             fetch_redirect_response=False)
+        self.assertFalse(MarketerRequest.objects.exists())
+
+
 class IdentityTests(SimpleTestCase):
     def test_mobile_identity(self):
         self.assertIs(get_user_model(), User)
@@ -338,8 +448,17 @@ class IdentityTests(SimpleTestCase):
         self.assertTrue(User._meta.get_field("mobile").unique)
         self.assertEqual(User._meta.get_field("mobile").max_length, 11)
         self.assertEqual(
-            {field.name for field in User._meta.get_fields()},
+            {field.name for field in User._meta.concrete_fields},
             {"id", "mobile", "password", "last_login", "is_active"},
+        )
+        relation = User._meta.get_field("marketerrequest")
+        self.assertTrue(relation.one_to_many)
+        self.assertIs(relation.related_model, MarketerRequest)
+        self.assertIs(relation.field, MarketerRequest._meta.get_field("user"))
+        self.assertIs(relation.field.remote_field.on_delete, models.PROTECT)
+        self.assertEqual(
+            {field.name for field in User._meta.get_fields() if not field.concrete},
+            {"marketerrequest"},
         )
 
     def test_constraints_declared(self):
