@@ -1,17 +1,21 @@
 from datetime import timedelta
+from io import StringIO
 from unittest.mock import patch
 
 from django.conf import settings
 from django.contrib.auth import SESSION_KEY, get_user_model
 from django.contrib.sessions.models import Session
 from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import IntegrityError, connection, models, transaction
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.test.runner import DiscoverRunner
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
 from .forms import CodeForm, LoginForm, MarketerApplicationForm
-from .models import MarketerRequest, MobileOTP, User
+from .models import Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 
 
 class PostgreSQLRunner(DiscoverRunner):
@@ -393,11 +397,16 @@ class MarketerApplicationTests(TestCase):
         self.assertFalse(MarketerRequest.objects.exists())
 
     def test_history_snapshot_and_no_expiration(self):
-        self.client.post(self.url, self.data)
+        with patch("accounts.models.timezone.now", return_value=timezone.now() - timedelta(days=365)):
+            MarketerRequest.objects.create(user=self.user, mobile=self.user.mobile,
+                                           first_name="سارا", last_name="حسینی")
         first = MarketerRequest.objects.get()
-        MarketerRequest.objects.filter(pk=first.pk).update(submitted_at=first.submitted_at - timedelta(days=365))
+        self.assertLess(first.submitted_at, timezone.now() - timedelta(days=364))
         self.assertContains(self.client.get(self.url), "در انتظار بررسی")
-        MarketerRequest.objects.filter(pk=first.pk).update(status=MarketerRequest.Status.REJECTED)
+        reviewer = SuperAdmin.objects.create(user=User.objects.create(mobile="09140000000"))
+        MarketerRequest.objects.filter(pk=first.pk).update(
+            status=MarketerRequest.Status.REJECTED, reviewed_by=reviewer, reviewed_at=timezone.now(),
+        )
         self.client.post(self.url, {**self.data, "first_name": "مریم"})
         self.assertEqual(MarketerRequest.objects.count(), 2)
         User.objects.filter(pk=self.user.pk).update(mobile="09130000000")
@@ -440,6 +449,179 @@ class MarketerApplicationTests(TestCase):
         self.assertFalse(MarketerRequest.objects.exists())
 
 
+class BootstrapTests(TestCase):
+    def bootstrap(self, pk, confirm=None):
+        call_command("bootstrap_superadmin", "--user-id", str(pk), "--confirm-user-id",
+                     str(pk if confirm is None else confirm), stdout=StringIO())
+
+    def test_explicit_and_idempotent(self):
+        user = User.objects.create(mobile="09120000000")
+        other = User.objects.create(mobile="09130000000")
+        with self.assertRaises(CommandError):
+            self.bootstrap(user.pk, other.pk)
+        self.assertFalse(SuperAdmin.objects.exists())
+        self.bootstrap(user.pk)
+        self.bootstrap(user.pk)
+        with self.assertRaises(CommandError):
+            self.bootstrap(other.pk)
+        self.assertEqual(SuperAdmin.objects.get().user_id, user.pk)
+        self.assertFalse(Marketer.objects.exists())
+        SuperAdmin.objects.update(is_active=False)
+        with self.assertRaises(CommandError):
+            self.bootstrap(user.pk)
+        self.assertFalse(SuperAdmin.objects.get().is_active)
+
+    def test_missing_or_inactive(self):
+        user = User.objects.create(mobile="09120000000", is_active=False)
+        for pk in (user.pk, user.pk + 1):
+            with self.assertRaises(CommandError):
+                self.bootstrap(pk)
+        self.assertFalse(SuperAdmin.objects.exists())
+
+
+@override_settings(LOCAL_OTP_PREVIEW=True, PREVIEW_MOBILES={"09120000000", "09130000000"})
+class MarketerReviewTests(TestCase):
+    inbox = "/messages/marketers/"
+
+    def sign_in(self, user):
+        client = Client()
+        client.force_login(user)
+        session = client.session
+        session["preview_mobile"] = user.mobile
+        session.save()
+        return client
+
+    def setUp(self):
+        self.admin = User.objects.create(mobile="09120000000")
+        self.role = SuperAdmin.objects.create(user=self.admin)
+        self.applicant = User.objects.create(mobile="09130000000")
+        self.item = MarketerRequest.objects.create(
+            user=self.applicant, mobile=self.applicant.mobile, first_name="سارا", last_name="حسینی",
+        )
+        self.url = f"{self.inbox}{self.item.pk}/"
+        self.client = self.sign_in(self.admin)
+
+    def test_inbox_and_composer(self):
+        self.assertContains(self.client.get("/welcome/"), self.inbox)
+        self.assertContains(self.client.get(self.inbox), self.url)
+        detail = self.client.get(self.url)
+        self.assertContains(detail, "سارا حسینی")
+        self.assertContains(detail, 'href="sms:09130000000"')
+        self.assertIn("no-store", detail.headers["Cache-Control"])
+        self.assertContains(detail, 'name="csrfmiddlewaretoken"')
+
+    def test_permissions_are_rechecked(self):
+        outsider = self.sign_in(self.applicant)
+        for path in (self.inbox, self.url):
+            self.assertEqual(Client().get(path).status_code, 302)
+            self.assertEqual(outsider.get(path).status_code, 403)
+        self.assertEqual(outsider.post(self.url, {"decision": "approve"}).status_code, 403)
+        self.role.is_active = False
+        self.role.save()
+        self.assertEqual(self.client.get(self.inbox).status_code, 403)
+        self.assertEqual(self.client.post(self.url, {"decision": "reject"}).status_code, 403)
+        self.assertFalse(Marketer.objects.exists())
+
+    def test_inactive_applicant_cannot_be_activated(self):
+        User.objects.filter(pk=self.applicant.pk).update(is_active=False)
+        self.assertEqual(self.client.post(self.url, {"decision": "approve"}).status_code, 403)
+        self.assertFalse(Marketer.objects.exists())
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.status, "Pending")
+
+    def test_self_review_denied(self):
+        SuperAdmin.objects.create(user=self.applicant)
+        client = self.sign_in(self.applicant)
+        self.assertNotContains(client.get(self.url), "<form")
+        for decision in ("approve", "reject"):
+            self.assertEqual(client.post(self.url, {"decision": decision}).status_code, 403)
+        self.assertFalse(Marketer.objects.exists())
+
+    def test_invalid_decisions_and_csrf(self):
+        strict = Client(enforce_csrf_checks=True)
+        strict.cookies[settings.SESSION_COOKIE_NAME] = self.client.session.session_key
+        self.assertEqual(strict.post(self.url, {"decision": "approve"}).status_code, 403)
+        for data in ({}, {"decision": ["approve", "reject"]}, {"decision": "approve", "user": 3}):
+            self.assertEqual(self.client.post(self.url, data).status_code, 400)
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.status, "Pending")
+
+    def test_approval_and_replay(self):
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.post(self.url, {"decision": "approve"})
+            self.assertTrue(any("accounts_marketerrequest" in q["sql"] and "FOR UPDATE" in q["sql"]
+                                for q in queries))
+        self.assertRedirects(response, self.url)
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.status, "Approved")
+        self.assertEqual(self.item.reviewed_by, self.role)
+        timestamp = self.item.reviewed_at
+        self.assertIsNotNone(timestamp)
+        for decision in ("approve", "reject"):
+            self.assertEqual(self.client.post(self.url, {"decision": decision}).status_code, 409)
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.reviewed_at, timestamp)
+        self.assertTrue(Marketer.objects.get(user=self.applicant).is_active)
+        self.assertContains(self.client.get(self.inbox), "تأیید شده")
+        client = self.sign_in(self.applicant)
+        self.assertNotContains(client.get("/marketer/apply/"), "<form")
+        self.assertEqual(client.post("/marketer/apply/", {"first_name": "الف", "last_name": "ب"}).status_code, 403)
+        self.assertEqual(MarketerRequest.objects.count(), 1)
+
+    def test_rejection_and_resubmission(self):
+        self.assertRedirects(self.client.post(self.url, {"decision": "reject"}), self.url)
+        self.assertFalse(Marketer.objects.exists())
+        self.assertEqual(self.client.post(self.url, {"decision": "approve"}).status_code, 409)
+        client = self.sign_in(self.applicant)
+        client.post("/marketer/apply/", {"first_name": "الف", "last_name": "ب"})
+        self.assertEqual(set(MarketerRequest.objects.values_list("status", flat=True)), {"Rejected", "Pending"})
+
+    def test_independent_roles_and_reactivation(self):
+        SuperAdmin.objects.create(user=self.applicant)
+        marketer = Marketer.objects.create(user=self.applicant, is_active=False)
+        client = self.sign_in(self.applicant)
+        self.assertContains(client.get("/marketer/apply/"), "در انتظار بررسی")
+        self.client.post(self.url, {"decision": "approve"})
+        marketer.refresh_from_db()
+        self.assertTrue(marketer.is_active)
+        self.assertContains(client.get("/welcome/"), self.inbox)
+        self.assertContains(client.get("/welcome/"), "دسترسی بازاریابی شما فعال است")
+        marketer.is_active = False
+        marketer.save()
+        self.assertContains(client.get("/marketer/apply/"), "ثبت درخواست")
+        self.assertEqual(client.get(self.inbox).status_code, 200)
+
+    def test_failed_activation_rolls_back(self):
+        with patch.object(Marketer.objects, "update_or_create", side_effect=IntegrityError):
+            with self.assertRaises(IntegrityError):
+                self.client.post(self.url, {"decision": "approve"})
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.status, "Pending")
+        self.assertIsNone(self.item.reviewed_at)
+        self.assertIsNone(self.item.reviewed_by_id)
+        self.assertFalse(Marketer.objects.exists())
+
+    def test_history_is_immutable(self):
+        rows = MarketerRequest.objects.filter(pk=self.item.pk)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            rows.update(first_name="تغییر")
+        self.client.post(self.url, {"decision": "reject"})
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            rows.update(status="Approved")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            rows.delete()
+        self.assertEqual(rows.get().status, "Rejected")
+
+    def test_existing_synthetic_admin_relogin(self):
+        client = Client()
+        with patch("accounts.models.secrets.randbelow", return_value=1234):
+            page = client.post("/", {"mobile": self.admin.mobile})
+        client.post("/", {"stage": "verify", "number": page.context["number"], "code": "01234"})
+        self.assertEqual(client.get(self.inbox).status_code, 200)
+        with override_settings(LOCAL_OTP_PREVIEW=False):
+            self.assertEqual(client.get(self.inbox).status_code, 302)
+
+
 class IdentityTests(SimpleTestCase):
     def test_mobile_identity(self):
         self.assertIs(get_user_model(), User)
@@ -458,8 +640,11 @@ class IdentityTests(SimpleTestCase):
         self.assertIs(relation.field.remote_field.on_delete, models.PROTECT)
         self.assertEqual(
             {field.name for field in User._meta.get_fields() if not field.concrete},
-            {"marketerrequest"},
+            {"marketerrequest", "superadmin", "marketer"},
         )
+        for role in (SuperAdmin, Marketer):
+            self.assertTrue(role._meta.pk.one_to_one)
+            self.assertIs(role._meta.pk.related_model, User)
 
     def test_constraints_declared(self):
         checks = {c.name: c.condition for c in User._meta.constraints}

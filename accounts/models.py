@@ -56,6 +56,16 @@ class User(AbstractBaseUser):
         super().save(*args, **kwargs)
 
 
+class SuperAdmin(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, primary_key=True)
+    is_active = models.BooleanField(default=True)
+
+
+class Marketer(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, primary_key=True)
+    is_active = models.BooleanField(default=True)
+
+
 class MarketerRequest(models.Model):
     class Status(models.TextChoices):
         PENDING = "Pending", "در انتظار بررسی"
@@ -69,6 +79,8 @@ class MarketerRequest(models.Model):
     mobile = models.CharField(max_length=11)
     submitted_at = models.DateTimeField(auto_now_add=True)
     status = models.CharField(max_length=8, choices=Status.choices, default=Status.PENDING)
+    reviewed_by = models.ForeignKey(SuperAdmin, on_delete=models.PROTECT, null=True, editable=False)
+    reviewed_at = models.DateTimeField(null=True, editable=False)
 
     class Meta:
         constraints = [

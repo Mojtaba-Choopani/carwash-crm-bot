@@ -55,13 +55,21 @@
       <h1>به اپ‌کار خوش آمدید</h1>
       <p>مدیریت مشتریان کارواش</p>
     </header>
+    {% if admin %}
+      <h2>پیام‌ها</h2>
+      <a class="entry" href="{% url 'marketer_requests' %}">درخواست‌های بازاریابی</a>
+    {% endif %}
     <h2 id="start">شروع همکاری</h2>
+    {% if marketer %}
+      <p class="hint" role="status">دسترسی بازاریابی شما فعال است.</p>
+    {% else %}
     <a class="entry" href="{% url 'marketer_application' %}">
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <path d="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0"/>
       </svg>
       درخواست بازاریابی
     </a>
+    {% endif %}
     <p class="hint">برای ثبت‌نام مشتری، کد QR کارواش را با دوربین گوشی اسکن کنید. مدیران از طریق لینک دعوت وارد می‌شوند.</p>
     <footer>
       {% if confirm %}

@@ -1,6 +1,6 @@
 # AppCarwash | Current handoff
 
-Phase 1 v1.3 · S00 through S07 including S02-R1 and local preview COMPLETED AND ACCEPTED
+Phase 1 v1.3 · S00 through S08 including S02-R1 and local preview COMPLETED AND ACCEPTED
 Accepted: Python, PostgreSQL, VS Code, Django 5.2 LTS, server-rendered templates, plain CSS, minimal JavaScript and psycopg 3.
 Source: reference/phase1.md and reference/ui/ (design preview only).
 Baseline: public mobile entry and server-side five-digit OTP verification at /. PostgreSQL enforces normalized mobile uniqueness, mobile format and disabled passwords. Local OTP display does not prove mobile ownership.
@@ -23,16 +23,18 @@ Run `python manage.py preview` from the project root with the project virtual en
 ```
 
 ## Resume here
-S06 checkpoint ea294f4 accepted with 36/36 tests and final manual PASS including the centered 480px maximum width for UI-001. S07 accepted on 2026-12-15. Owner confirmed 45/45 tests and final manual PASS for the marketer application. Stop before S08.
+S07 checkpoint 5f42c98 accepted with 45/45 tests and final manual PASS. S08 is complete and accepted. accounts.0004_marketer_review was applied and verified on appcarwash_dev and appcarwash_test. The approved runtime permissions were applied and verified on appcarwash_dev. The first active business SuperAdmin was bootstrapped for synthetic user ID 1. S09 has not started.
+For repeat previews use the native preview command with the same operator-designated synthetic APPCARWASH_PREVIEW_MOBILES across restarts. Sign in again after restart. The S07 external launcher selects fresh numbers. Role access is checked by stored user ID on each request. Initial provisioning requires separate approval and matching --user-id and --confirm-user-id for bootstrap_superadmin, never a mobile.
 S00 through S02-R1 accepted (ec6ebd2). S03 mobile identity and database-free preview accepted (fb594b6).
 
-Deferred: real SMS, production authentication, role dashboards, invitation and QR destinations (§3.2), active marketer checks until role models exist, Super Admin review and broader abuse protection. Return targets are UI-001, its start section and UI-002. Preview proves no mobile ownership.
+Deferred: real SMS, production authentication, role dashboards including UI-004, invitation and QR destinations (§3.2) and broader abuse protection. Allowed return targets include UI-001, its start section, UI-002 and the marketer inbox. Preview proves no mobile ownership.
 
 ## Recovery record
 Keep this summary current. Replace pending commands with verified local commands after approval. Keep the latest gate, revision, blockers and next action visible. Record one compact row per slice, using Git for older details where available. Never store personal data, credentials or standing permissions.
 
 | Slice / date | Requirement / UI | Paths and rationale / cost | Commands and results / security | Manual result + revision | Next |
 |---|---|---|---|---|---|
+| S08 / 2026-12-15 | §§2,4,5.1,19,22,24,27 UI-030/003 | accounts/{models,views,tests}.py, accounts/management/commands/bootstrap_superadmin.py, accounts/migrations/0004_marketer_review.py, config/urls.py, templates/accounts/{welcome,marketer_application,marketer_requests,marketer_review}.html, STATE.md | Independent roles keyed by user, immutable decisions, atomic activation. Verified runtime grants on appcarwash_dev: SELECT on accounts_superadmin, SELECT/INSERT and UPDATE(is_active) on accounts_marketer, UPDATE(status, reviewed_by_id, reviewed_at) on accounts_marketerrequest in addition to S07. No new sequences. S08-R1: 58/58 PostgreSQL tests PASS on appcarwash_test with an empty migration plan. The FOR UPDATE assertion was corrected in accounts/tests.py. | Owner PASS for UI-030 and UI-003: approval, rejection, SMS composer and unauthorized access protection. S08 accepted and complete. | S09 has not started. |
 | S07 / 2026-12-15 | §§4.1,22,23 T01,27, UI-001/002 | accounts/{models,forms,views,tests}.py, accounts/migrations/0003_marketerrequest.py, config/urls.py, templates/accounts/{welcome,marketer_application}.html, STATE.md | Authenticated mobile snapshot, one pending row per user, no expiry or role grant. Requires SELECT and INSERT on accounts_marketerrequest and USAGE on accounts_marketerrequest_id_seq. Django check PASS. Owner reported 45/45 tests PASS on isolated appcarwash_test. | Final owner manual PASS on /marketer/apply/ | Stop |
 | S06 / 2026-12-15 | §§3,21.3,22, UI-001/032/033 and logout | config/settings.py, config/urls.py, accounts/views.py, accounts/tests.py, templates/accounts/{login,verify,welcome}.html, STATE.md | Django DB sessions, allowlisted local login, unique mobile, inactive session invalidation and confirmed POST logout. Django check PASS. Owner reported 36/36 tests PASS on isolated appcarwash_test. | Final owner manual PASS including UI-001 at 480px maximum width | Stop |
 | S05 / 2026-12-15 | UI-032/033, §3.1, T11/T12 | accounts/models.py, accounts/views.py, accounts/tests.py, accounts/migrations/0002_mobileotp.py, config/settings.py, templates/accounts/verify.html, STATE.md | HMAC per mobile and challenge, row locking, single use, five failed attempts, five-minute expiry and cooldown. Django check PASS. Owner reported 26/26 tests PASS on isolated appcarwash_test. No SMS provider or login. | Final owner manual PASS on S05 | Stop |

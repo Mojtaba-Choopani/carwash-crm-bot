@@ -5,15 +5,18 @@ from django.contrib import auth
 from django.contrib.auth.hashers import make_password
 from django.contrib.auth.decorators import login_required
 from django.core import signing
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.shortcuts import redirect, render
+from django.http import Http404, HttpResponseBadRequest
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_http_methods, require_POST, require_safe
 
 from .forms import CodeForm, LoginForm, MarketerApplicationForm
-from .models import MarketerRequest, MobileOTP, User
+from .models import Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 
 
 def preview_allowed(request, mobile):
@@ -39,14 +42,84 @@ def preview_session_guard(get_response):
 
 def safe_destination(value):
     welcome_url = reverse("welcome")
-    allowed = (welcome_url, welcome_url + "#start", reverse("marketer_application"))
+    allowed = (welcome_url, welcome_url + "#start", reverse("marketer_application"),
+               reverse("marketer_requests"))
     return value if value in allowed else welcome_url
+
+
+def active_admin(user):
+    return user.is_authenticated and SuperAdmin.objects.filter(
+        user_id=user.pk, user__is_active=True, is_active=True,
+    ).exists()
 
 
 @never_cache
 @require_safe
 def welcome(request):
-    return render(request, "accounts/welcome.html", {"signed_in": request.user.is_authenticated})
+    return render(request, "accounts/welcome.html", {
+        "signed_in": request.user.is_authenticated,
+        "admin": active_admin(request.user),
+        "marketer": request.user.is_authenticated and Marketer.objects.filter(
+            user=request.user, is_active=True,
+        ).exists(),
+    })
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def marketer_requests(request):
+    if not active_admin(request.user):
+        raise PermissionDenied
+    applications = MarketerRequest.objects.order_by("-submitted_at", "-pk")
+    return render(request, "accounts/marketer_requests.html", {
+        "pending": applications.filter(status=MarketerRequest.Status.PENDING),
+        "history": applications.exclude(status=MarketerRequest.Status.PENDING),
+    })
+
+
+@never_cache
+@require_http_methods(["GET", "HEAD", "POST"])
+@login_required(login_url="login")
+def marketer_review(request, pk):
+    if not active_admin(request.user):
+        raise PermissionDenied
+    if not 0 < pk < 2**63:
+        raise Http404
+    if request.method != "POST":
+        application = get_object_or_404(MarketerRequest, pk=pk)
+        return render(request, "accounts/marketer_review.html", {
+            "application": application, "own": application.user_id == request.user.pk,
+        })
+
+    decision = request.POST.get("decision")
+    if (decision not in ("approve", "reject") or len(request.POST.getlist("decision")) != 1
+            or set(request.POST) - {"csrfmiddlewaretoken", "decision"} or request.FILES):
+        return HttpResponseBadRequest("تصمیم معتبر نیست.")
+    with transaction.atomic():
+        application = get_object_or_404(MarketerRequest.objects.select_for_update(), pk=pk)
+        if application.user_id == request.user.pk:
+            raise PermissionDenied
+        if application.status != MarketerRequest.Status.PENDING:
+            return render(request, "accounts/marketer_review.html", {
+                "application": application, "conflict": True,
+            }, status=409)
+        # Serialize review with new submissions from this applicant.
+        applicant = User.objects.select_for_update().get(pk=application.user_id)
+        if not active_admin(request.user):
+            raise PermissionDenied
+        if decision == "approve":
+            if not applicant.is_active:
+                raise PermissionDenied
+            application.status = MarketerRequest.Status.APPROVED
+        else:
+            application.status = MarketerRequest.Status.REJECTED
+        application.reviewed_by_id = request.user.pk
+        application.reviewed_at = timezone.now()
+        application.save(update_fields=["status", "reviewed_by", "reviewed_at"])
+        if decision == "approve":
+            Marketer.objects.update_or_create(user=applicant, defaults={"is_active": True})
+    return redirect("marketer_review", pk=pk)
 
 
 @never_cache
@@ -65,12 +138,18 @@ def marketer_application(request):
 
     lookup = {"user": request.user, "status": MarketerRequest.Status.PENDING}
     if form.is_valid():
-        # A concurrent submission resolves to the same pending row. Never overwrite its snapshot.
-        MarketerRequest.objects.get_or_create(
-            **lookup,
-            defaults={**form.cleaned_data, "mobile": request.user.mobile},
-        )
+        with transaction.atomic():
+            applicant = User.objects.select_for_update().get(pk=request.user.pk)
+            if not applicant.is_active or applicant.mobile != request.user.mobile:
+                raise PermissionDenied
+            if Marketer.objects.filter(user=applicant, is_active=True).exists():
+                return render(request, template, {"marketer": True}, status=403)
+            MarketerRequest.objects.get_or_create(
+                **lookup, defaults={**form.cleaned_data, "mobile": applicant.mobile},
+            )
         return redirect("marketer_application")
+    if Marketer.objects.filter(user=request.user, is_active=True).exists():
+        return render(request, template, {"marketer": True}, status=403 if form.is_bound else 200)
     context["pending"] = MarketerRequest.objects.filter(**lookup).exists()
     return render(request, template, context)
 
