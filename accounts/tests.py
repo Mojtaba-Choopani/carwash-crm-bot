@@ -9,13 +9,14 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import IntegrityError, connection, models, transaction
-from django.test import Client, SimpleTestCase, TestCase, override_settings
+from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.test.runner import DiscoverRunner
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from .forms import CodeForm, LoginForm, MarketerApplicationForm
 from .models import Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
+from .views import marketer_dashboard, safe_destination
 
 
 class PostgreSQLRunner(DiscoverRunner):
@@ -226,6 +227,34 @@ class WelcomeTests(SimpleTestCase):
 
     def test_logout_requires_post(self):
         self.assertEqual(self.client.get("/logout/").status_code, 405)
+
+
+class MarketerDashboardTests(SimpleTestCase):
+    def test_guest_login_and_safe_destination(self):
+        self.assertRedirects(self.client.get("/marketer/"), "/?next=/marketer/",
+                             fetch_redirect_response=False)
+        self.assertNotContains(self.client.get("/welcome/"), 'href="/marketer/"')
+        self.assertEqual(safe_destination("/marketer/"), "/marketer/")
+        for destination in ("//example.org/marketer/", "https://example.org/marketer/", "/marketer/?next=/"):
+            with self.subTest(destination=destination):
+                self.assertEqual(safe_destination(destination), "/welcome/")
+
+    @patch("accounts.views.Marketer.objects.filter")
+    def test_read_only_dashboard(self, filter_roles):
+        factory = RequestFactory()
+        request = factory.get("/marketer/")
+        request.user = User(pk=1, is_active=True)
+        filter_roles.return_value.exists.return_value = True
+        response = marketer_dashboard(request)
+        for text in ('lang="fa" dir="rtl"', "max-width: 480px", "پنل بازاریابی",
+                     "کارواش‌های ثبت‌شده", "دعوت کارواش", "درخواست‌های عضویت"):
+            self.assertContains(response, text)
+        self.assertContains(response, "هنوز در دسترس نیست", count=3)
+        self.assertContains(response, 'href="/welcome/"', count=1)
+        self.assertNotContains(response, "<form")
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        filter_roles.assert_called_once_with(user_id=1, user__is_active=True, is_active=True)
+        self.assertEqual(marketer_dashboard(factory.post("/marketer/")).status_code, 405)
 
 
 @override_settings(LOCAL_OTP_PREVIEW=True, PREVIEW_MOBILES={"09120000000"})
@@ -522,6 +551,19 @@ class MarketerReviewTests(TestCase):
         self.assertEqual(self.client.post(self.url, {"decision": "reject"}).status_code, 403)
         self.assertFalse(Marketer.objects.exists())
 
+    def test_dashboard_role_is_rechecked_in_the_same_session(self):
+        self.assertEqual(self.client.get("/marketer/").status_code, 403)
+        self.assertNotContains(self.client.get("/welcome/"), 'href="/marketer/"')
+        applicant = self.sign_in(self.applicant)
+        self.assertEqual(applicant.get("/marketer/").status_code, 403)
+        self.assertRedirects(self.client.post(self.url, {"decision": "approve"}), self.url)
+        self.assertEqual(applicant.get("/marketer/").status_code, 200)
+        self.assertContains(applicant.get("/welcome/"), 'href="/marketer/"')
+        self.assertEqual(applicant.get(self.inbox).status_code, 403)
+        Marketer.objects.filter(user=self.applicant).update(is_active=False)
+        self.assertEqual(applicant.get("/marketer/").status_code, 403)
+        self.assertNotContains(applicant.get("/welcome/"), 'href="/marketer/"')
+
     def test_inactive_applicant_cannot_be_activated(self):
         User.objects.filter(pk=self.applicant.pk).update(is_active=False)
         self.assertEqual(self.client.post(self.url, {"decision": "approve"}).status_code, 403)
@@ -586,9 +628,12 @@ class MarketerReviewTests(TestCase):
         self.assertTrue(marketer.is_active)
         self.assertContains(client.get("/welcome/"), self.inbox)
         self.assertContains(client.get("/welcome/"), "دسترسی بازاریابی شما فعال است")
+        self.assertEqual(client.get("/marketer/").status_code, 200)
+        self.assertEqual(client.get(self.inbox).status_code, 200)
         marketer.is_active = False
         marketer.save()
         self.assertContains(client.get("/marketer/apply/"), "ثبت درخواست")
+        self.assertEqual(client.get("/marketer/").status_code, 403)
         self.assertEqual(client.get(self.inbox).status_code, 200)
 
     def test_failed_activation_rolls_back(self):

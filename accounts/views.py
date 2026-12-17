@@ -43,12 +43,18 @@ def preview_session_guard(get_response):
 def safe_destination(value):
     welcome_url = reverse("welcome")
     allowed = (welcome_url, welcome_url + "#start", reverse("marketer_application"),
-               reverse("marketer_requests"))
+               reverse("marketer_requests"), reverse("marketer_dashboard"))
     return value if value in allowed else welcome_url
 
 
 def active_admin(user):
     return user.is_authenticated and SuperAdmin.objects.filter(
+        user_id=user.pk, user__is_active=True, is_active=True,
+    ).exists()
+
+
+def active_marketer(user):
+    return user.is_authenticated and Marketer.objects.filter(
         user_id=user.pk, user__is_active=True, is_active=True,
     ).exists()
 
@@ -59,10 +65,17 @@ def welcome(request):
     return render(request, "accounts/welcome.html", {
         "signed_in": request.user.is_authenticated,
         "admin": active_admin(request.user),
-        "marketer": request.user.is_authenticated and Marketer.objects.filter(
-            user=request.user, is_active=True,
-        ).exists(),
+        "marketer": active_marketer(request.user),
     })
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def marketer_dashboard(request):
+    if not active_marketer(request.user):
+        raise PermissionDenied
+    return render(request, "accounts/marketer_dashboard.html")
 
 
 @never_cache

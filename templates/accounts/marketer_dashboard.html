@@ -1,0 +1,36 @@
+{% load static %}
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>پنل بازاریابی | اپ‌کار</title>
+  <link rel="stylesheet" href="{% static 'css/login.css' %}">
+  <style>
+    main { max-width: 480px; padding: 0; background: none; border: 0; box-shadow: none; }
+    a { display: inline-flex; min-height: 44px; align-items: center; color: #006e71; }
+    section { margin-top: 12px; padding: 14px 18px; background: white;
+              border: 1px solid #dfe8ec; border-radius: 18px; }
+    h2 { font-size: 16px; margin: 0; }
+    section p { color: #486274; margin-bottom: 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <a href="{% url 'welcome' %}">بازگشت</a>
+    <h1>پنل بازاریابی</h1>
+    <section>
+      <h2>کارواش‌های ثبت‌شده</h2>
+      <p>هنوز در دسترس نیست</p>
+    </section>
+    <section>
+      <h2>دعوت کارواش</h2>
+      <p>هنوز در دسترس نیست</p>
+    </section>
+    <section>
+      <h2>درخواست‌های عضویت</h2>
+      <p>هنوز در دسترس نیست</p>
+    </section>
+  </main>
+</body>
+</html>

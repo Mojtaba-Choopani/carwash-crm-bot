@@ -5,6 +5,7 @@ from accounts import views
 urlpatterns = [
     path("", views.login, name="login"),
     path("welcome/", views.welcome, name="welcome"),
+    path("marketer/", views.marketer_dashboard, name="marketer_dashboard"),
     path("marketer/apply/", views.marketer_application, name="marketer_application"),
     path("messages/marketers/", views.marketer_requests, name="marketer_requests"),
     path("messages/marketers/<int:pk>/", views.marketer_review, name="marketer_review"),
