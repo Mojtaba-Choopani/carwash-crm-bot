@@ -16,8 +16,8 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_http_methods, require_POST, require_safe
 
-from .forms import CodeForm, LoginForm, MarketerApplicationForm
-from .models import Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
+from .forms import CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
+from .models import CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 
 
 def preview_allowed(request, mobile):
@@ -124,18 +124,50 @@ def marketer_dashboard(request):
 
 
 @never_cache
-@require_safe
+@require_http_methods(["GET", "HEAD", "POST"])
+@sensitive_post_parameters()
 def wash_invitation(request, token):
-    request_id = invitation_request_id(token)
-    if request_id is None or not MarketerRequest.objects.filter(
-        pk=request_id, status=MarketerRequest.Status.APPROVED,
-        user__is_active=True, user__marketer__is_active=True,
-    ).exists():
-        raise Http404
-    if not request.user.is_authenticated:
-        destination = reverse("wash_invitation", kwargs={"token": token})
-        return redirect_to_login(destination, reverse("login"))
-    return render(request, "accounts/wash_invitation.html")
+    template = "accounts/wash_invitation.html"
+    submitting = request.method == "POST"
+    with transaction.atomic() if submitting else nullcontext():
+        request_id = invitation_request_id(token)
+        if request_id is None:
+            raise Http404
+        inviter_id = MarketerRequest.objects.filter(
+            pk=request_id, status=MarketerRequest.Status.APPROVED,
+            user__is_active=True, user__marketer__is_active=True,
+        ).values_list("user_id", flat=True).first()
+        if inviter_id is None:
+            raise Http404
+        if not request.user.is_authenticated:
+            destination = reverse("wash_invitation", kwargs={"token": token})
+            return redirect_to_login(destination, reverse("login"))
+
+        pending = CarWashEnrollmentRequest.objects.filter(
+            applicant_id=request.user.pk, status=CarWashEnrollmentRequest.Status.PENDING,
+        )
+        if pending.filter(inviter_id=inviter_id).exists():
+            if submitting:
+                return redirect("wash_invitation", token=token)
+            return render(request, template, {"pending": True})
+
+        form = CarWashEnrollmentForm(request.POST if submitting else None)
+        context = {"form": form, "mobile": request.user.mobile}
+        if submitting:
+            fields = set(request.POST) - {"csrfmiddlewaretoken"}
+            if request.FILES or fields - form.fields.keys() or any(
+                len(request.POST.getlist(field)) != 1 for field in fields
+            ):
+                return render(request, template, {**context, "invalid": True}, status=400)
+            if not form.is_valid():
+                return render(request, template, context, status=400)
+            # The partial unique constraint lets get_or_create recover a
+            # concurrent winner without overwriting it or disclosing its inviter.
+            pending.get_or_create(defaults={
+                **form.cleaned_data, "inviter_id": inviter_id, "mobile": request.user.mobile,
+            }, applicant_id=request.user.pk, status=CarWashEnrollmentRequest.Status.PENDING)
+            return redirect("wash_invitation", token=token)
+        return render(request, template, context)
 
 
 @never_cache

@@ -37,6 +37,31 @@ class MarketerApplicationForm(forms.Form):
     )
 
 
+class CarWashEnrollmentForm(forms.Form):
+    first_name = forms.CharField(
+        label="نام مدیر", max_length=150,
+        widget=forms.TextInput(attrs={"autocomplete": "given-name"}),
+    )
+    last_name = forms.CharField(
+        label="نام خانوادگی مدیر", max_length=150,
+        widget=forms.TextInput(attrs={"autocomplete": "family-name"}),
+    )
+    wash_name = forms.CharField(label="نام کارواش", max_length=150)
+    address = forms.CharField(label="نشانی کارواش", max_length=500, widget=forms.Textarea(attrs={"rows": 2}))
+    description = forms.CharField(
+        label="توضیحات کارواش (اختیاری)", required=False, max_length=2000,
+        widget=forms.Textarea(attrs={"rows": 3}),
+    )
+    latitude = forms.DecimalField(
+        label="عرض جغرافیایی", min_value=-90, max_value=90, max_digits=9, decimal_places=6,
+        widget=forms.TextInput(attrs={"dir": "ltr", "inputmode": "decimal"}),
+    )
+    longitude = forms.DecimalField(
+        label="طول جغرافیایی", min_value=-180, max_value=180, max_digits=9, decimal_places=6,
+        widget=forms.TextInput(attrs={"dir": "ltr", "inputmode": "decimal"}),
+    )
+
+
 class CodeForm(forms.Form):
     code = forms.CharField(
         strip=False,

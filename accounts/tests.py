@@ -17,8 +17,8 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
-from .forms import CodeForm, LoginForm, MarketerApplicationForm
-from .models import Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
+from .forms import CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
+from .models import CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 from .views import invitation_signer, marketer_dashboard, safe_destination
 
 
@@ -403,6 +403,21 @@ class ApplicationFormTests(SimpleTestCase):
             form = MarketerApplicationForm({"first_name": value, "last_name": value})
             self.assertEqual(set(form.errors), {"first_name", "last_name"})
 
+    def test_wash_enrollment_required_fields_and_coordinate_limits(self):
+        data = {"first_name": "سارا", "last_name": "حسینی", "wash_name": "کارواش آبی",
+                "address": "تهران", "latitude": "-90", "longitude": "180"}
+        self.assertTrue(CarWashEnrollmentForm(data).is_valid())
+        self.assertTrue(CarWashEnrollmentForm({**data, "latitude": "90", "longitude": "-180"}).is_valid())
+        self.assertTrue(CarWashEnrollmentForm({**data, "latitude": "0", "longitude": "0"}).is_valid())
+        for field in data:
+            with self.subTest(field=field):
+                self.assertEqual(set(CarWashEnrollmentForm({**data, field: ""}).errors), {field})
+        for field, value in (("latitude", "-90.000001"), ("latitude", "90.000001"),
+                             ("longitude", "-180.000001"), ("longitude", "180.000001"),
+                             ("latitude", "NaN"), ("longitude", "Infinity")):
+            with self.subTest(field=field, value=value):
+                self.assertEqual(set(CarWashEnrollmentForm({**data, field: value}).errors), {field})
+
 
 @override_settings(LOCAL_OTP_PREVIEW=True, PREVIEW_MOBILES={"09120000000"})
 class MarketerApplicationTests(TestCase):
@@ -539,6 +554,11 @@ class BootstrapTests(TestCase):
 @override_settings(LOCAL_OTP_PREVIEW=True, PREVIEW_MOBILES={"09120000000", "09130000000"})
 class MarketerReviewTests(TestCase):
     inbox = "/messages/marketers/"
+    enrollment_data = {
+        "first_name": "سارا", "last_name": "حسینی", "wash_name": "کارواش آبی",
+        "address": "تهران", "description": "شست‌وشوی خودرو",
+        "latitude": "35.700000", "longitude": "51.400000",
+    }
 
     def sign_in(self, user):
         client = Client()
@@ -640,9 +660,84 @@ class MarketerReviewTests(TestCase):
         landing = manager.get(path)
         self.assertContains(landing, 'lang="fa" dir="rtl"')
         self.assertContains(landing, "max-width: 480px")
-        self.assertNotContains(landing, "<form")
+        self.assertContains(landing, "<form")
+        self.assertContains(landing, f'value="{self.admin.mobile}" readonly')
+        self.assertNotContains(landing, 'name="mobile"')
+        self.assertRedirects(manager.post(path, self.enrollment_data), path, fetch_redirect_response=False)
+        enrollment = CarWashEnrollmentRequest.objects.get()
+        self.assertEqual(enrollment.applicant_id, self.admin.pk)
+        self.assertEqual(enrollment.inviter_id, self.applicant.pk)
+        self.assertEqual(enrollment.mobile, self.admin.mobile)
+        self.assertEqual(enrollment.wash_name, self.enrollment_data["wash_name"])
+        self.assertEqual(enrollment.status, CarWashEnrollmentRequest.Status.PENDING)
+        CarWashEnrollmentRequest.objects.update(submitted_at=timezone.now() - timedelta(days=365))
+        for _ in range(2):
+            pending = manager.get(path)
+            self.assertContains(pending, "در انتظار بررسی")
+            self.assertNotContains(pending, "<form")
         User.objects.filter(pk=self.applicant.pk).update(is_active=False)
         self.assertEqual(manager.get(path).status_code, 404)
+        self.assertEqual(manager.post(path, self.enrollment_data).status_code, 404)
+
+    @override_settings(APPCARWASH_INVITATION_SIGNING_KEY="wash-invitation-test-key")
+    def test_enrollment_rejects_tampering_invalid_coordinates_and_missing_csrf(self):
+        token = invitation_signer().sign(str(self.item.pk))
+        path = reverse("wash_invitation", kwargs={"token": token})
+        self.assertEqual(self.client.post(path, self.enrollment_data).status_code, 404)
+        self.assertRedirects(self.client.post(self.url, {"decision": "approve"}), self.url)
+        strict = Client(enforce_csrf_checks=True)
+        strict.cookies[settings.SESSION_COOKIE_NAME] = self.client.session.session_key
+        self.assertEqual(strict.post(path, self.enrollment_data).status_code, 403)
+        for field, value in (("mobile", "09190000000"), ("inviter_id", self.admin.pk),
+                             ("applicant_id", self.applicant.pk), ("status", "Approved"),
+                             ("latitude", "91"), ("longitude", "-181")):
+            with self.subTest(field=field):
+                response = self.client.post(path, {**self.enrollment_data, field: value})
+                self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.client.post(path, {**self.enrollment_data, "latitude": ["1", "2"]}).status_code,
+                         400)
+        self.assertEqual(self.client.post(path.replace(token, token + "a"), self.enrollment_data).status_code,
+                         404)
+        Marketer.objects.filter(user=self.applicant).update(is_active=False)
+        self.assertEqual(self.client.post(path, self.enrollment_data).status_code, 404)
+        self.assertFalse(CarWashEnrollmentRequest.objects.exists())
+
+    @override_settings(APPCARWASH_INVITATION_SIGNING_KEY="wash-invitation-test-key")
+    def test_duplicate_enrollment_preserves_original_and_hides_it_on_another_invitation(self):
+        self.assertRedirects(self.client.post(self.url, {"decision": "approve"}), self.url)
+        first_path = reverse("wash_invitation", kwargs={"token": invitation_signer().sign(str(self.item.pk))})
+        second_marketer = User.objects.create(mobile="09150000000")
+        second_request = MarketerRequest.objects.create(
+            user=second_marketer, mobile=second_marketer.mobile, first_name="مینا", last_name="رضایی",
+        )
+        review = reverse("marketer_review", kwargs={"pk": second_request.pk})
+        self.assertRedirects(self.client.post(review, {"decision": "approve"}), review)
+        second_path = reverse("wash_invitation", kwargs={"token": invitation_signer().sign(str(second_request.pk))})
+        self.assertRedirects(self.client.post(first_path, self.enrollment_data), first_path)
+        self.assertRedirects(self.client.post(first_path, self.enrollment_data), first_path)
+
+        # Force the first lookup to miss to exercise recovery from a winning insert.
+        original_get = models.QuerySet.get
+        missed = False
+
+        def miss_once(query, *args, **kwargs):
+            nonlocal missed
+            if query.model is CarWashEnrollmentRequest and not missed:
+                missed = True
+                raise CarWashEnrollmentRequest.DoesNotExist
+            return original_get(query, *args, **kwargs)
+
+        with patch.object(models.QuerySet, "get", miss_once):
+            response = self.client.post(second_path, {**self.enrollment_data, "wash_name": "کارواش دیگر"})
+        self.assertTrue(missed)
+        self.assertRedirects(response, second_path, fetch_redirect_response=False)
+        alternate = self.client.get(second_path)
+        self.assertContains(alternate, "<form")
+        for private_text in ("در انتظار بررسی", self.enrollment_data["wash_name"], self.applicant.mobile):
+            self.assertNotContains(alternate, private_text)
+        saved = CarWashEnrollmentRequest.objects.get()
+        self.assertEqual(saved.inviter_id, self.applicant.pk)
+        self.assertEqual(saved.wash_name, self.enrollment_data["wash_name"])
 
     def test_inactive_applicant_cannot_be_activated(self):
         User.objects.filter(pk=self.applicant.pk).update(is_active=False)
@@ -765,7 +860,7 @@ class IdentityTests(SimpleTestCase):
         self.assertIs(relation.field.remote_field.on_delete, models.PROTECT)
         self.assertEqual(
             {field.name for field in User._meta.get_fields() if not field.concrete},
-            {"marketerrequest", "superadmin", "marketer"},
+            {"marketerrequest", "superadmin", "marketer", "carwashenrollmentrequest"},
         )
         for role in (SuperAdmin, Marketer):
             self.assertTrue(role._meta.pk.one_to_one)

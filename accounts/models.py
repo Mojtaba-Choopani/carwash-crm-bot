@@ -91,6 +91,47 @@ class MarketerRequest(models.Model):
         ]
 
 
+class CarWashEnrollmentRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "Pending", "در انتظار بررسی"
+        APPROVED = "Approved", "تأیید شده"
+        REJECTED = "Rejected", "رد شده"
+
+    id = models.BigAutoField(primary_key=True)
+    applicant = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    inviter = models.ForeignKey(Marketer, on_delete=models.PROTECT)
+    first_name = models.CharField(max_length=150)
+    last_name = models.CharField(max_length=150)
+    mobile = models.CharField(max_length=11)
+    wash_name = models.CharField(max_length=150)
+    address = models.CharField(max_length=500)
+    description = models.TextField(max_length=2000, blank=True)
+    latitude = models.DecimalField(max_digits=9, decimal_places=6)
+    longitude = models.DecimalField(max_digits=9, decimal_places=6)
+    submitted_at = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.PENDING)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["applicant"], condition=models.Q(status="Pending"),
+                name="one_pending_wash_enrollment_per_applicant",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(latitude__gte=-90, latitude__lte=90),
+                name="wash_enrollment_latitude_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(longitude__gte=-180, longitude__lte=180),
+                name="wash_enrollment_longitude_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=("Pending", "Approved", "Rejected")),
+                name="wash_enrollment_status_valid",
+            ),
+        ]
+
+
 class MobileOTP(models.Model):
     mobile = models.CharField(max_length=11, primary_key=True)
     challenge = models.CharField(max_length=32)

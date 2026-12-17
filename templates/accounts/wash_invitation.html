@@ -9,12 +9,38 @@
   <style>
     main { max-width: 480px; }
     a { color: #006e71; }
+    label { margin-top: 12px; }
+    input[dir="ltr"] { text-align: left; }
+    input[readonly] { background: #f4f7fa; }
+    textarea { width: 100%; padding: 8px 12px; border: 1px solid #cddce4;
+               border-radius: 10px; font: inherit; resize: vertical; }
+    [role="status"] { padding: 14px; border-radius: 12px; background: #e6f7f1; }
   </style>
 </head>
 <body>
   <main>
-    <h1>دعوت ثبت‌نام کارواش</h1>
-    <p>دعوت‌نامه معتبر است. فرم ثبت‌نام کارواش هنوز در دسترس نیست.</p>
+    <h1>فرم ثبت‌نام کارواش</h1>
+    {% if pending %}
+      <div role="status">
+        <strong>درخواست عضویت شما ثبت شده است.</strong>
+        <p>وضعیت درخواست: در انتظار بررسی</p>
+      </div>
+    {% else %}
+      {% if invalid %}<p role="alert">اطلاعات ارسالی معتبر نیست.</p>{% endif %}
+      <form method="post">
+        {% csrf_token %}
+        <label for="mobile">شماره همراه مدیر</label>
+        <input id="mobile" type="tel" dir="ltr" value="{{ mobile }}" readonly>
+        {% for field in form %}
+          {{ field.label_tag }}
+          {{ field }}
+          {% if field.errors %}
+            <p id="{{ field.auto_id }}_error" role="alert">{{ field.errors.0 }}</p>
+          {% endif %}
+        {% endfor %}
+        <button type="submit">تکمیل عضویت و ثبت‌نام</button>
+      </form>
+    {% endif %}
     <a href="{% url 'welcome' %}">بازگشت به صفحهٔ خوشامدگویی</a>
   </main>
 </body>
