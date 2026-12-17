@@ -4,12 +4,13 @@ from django.conf import settings
 from django.contrib import auth
 from django.contrib.auth.hashers import make_password
 from django.contrib.auth.decorators import login_required
+from django.contrib.auth.views import redirect_to_login
 from django.core import signing
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.http import Http404, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import reverse
+from django.urls import Resolver404, resolve, reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
@@ -40,11 +41,44 @@ def preview_session_guard(get_response):
     return middleware
 
 
+def invitation_signer():
+    key = settings.APPCARWASH_INVITATION_SIGNING_KEY
+    if key:
+        return signing.Signer(key=key, salt="accounts.wash-invitation.v1", sep=".", fallback_keys=())
+    return None
+
+
+def invitation_request_id(token):
+    signer = invitation_signer()
+    if signer is None or len(token) > 63:
+        return None
+    try:
+        request_id = signer.unsign(token)
+    except signing.BadSignature:
+        return None
+    if not request_id.isascii() or not request_id.isdecimal() or request_id.startswith("0"):
+        return None
+    request_id = int(request_id)
+    return request_id if request_id < 2**63 else None
+
+
 def safe_destination(value):
     welcome_url = reverse("welcome")
     allowed = (welcome_url, welcome_url + "#start", reverse("marketer_application"),
                reverse("marketer_requests"), reverse("marketer_dashboard"))
-    return value if value in allowed else welcome_url
+    if value in allowed:
+        return value
+    if not isinstance(value, str):
+        return welcome_url
+    try:
+        match = resolve(value)
+    except Resolver404:
+        return welcome_url
+    if match.url_name == "wash_invitation":
+        token = match.kwargs["token"]
+        if value == reverse("wash_invitation", kwargs={"token": token}) and invitation_request_id(token):
+            return value
+    return welcome_url
 
 
 def active_admin(user):
@@ -75,7 +109,33 @@ def welcome(request):
 def marketer_dashboard(request):
     if not active_marketer(request.user):
         raise PermissionDenied
-    return render(request, "accounts/marketer_dashboard.html")
+    invitation_url = None
+    signer = invitation_signer()
+    if signer is not None:
+        # S08 preserves approved requests. The oldest approval gives the same
+        # reference even if the marketer is approved again later.
+        request_id = MarketerRequest.objects.filter(
+            user_id=request.user.pk, status=MarketerRequest.Status.APPROVED,
+        ).order_by("pk").values_list("pk", flat=True).first()
+        if request_id is not None:
+            path = reverse("wash_invitation", kwargs={"token": signer.sign(str(request_id))})
+            invitation_url = request.build_absolute_uri(path)
+    return render(request, "accounts/marketer_dashboard.html", {"invitation_url": invitation_url})
+
+
+@never_cache
+@require_safe
+def wash_invitation(request, token):
+    request_id = invitation_request_id(token)
+    if request_id is None or not MarketerRequest.objects.filter(
+        pk=request_id, status=MarketerRequest.Status.APPROVED,
+        user__is_active=True, user__marketer__is_active=True,
+    ).exists():
+        raise Http404
+    if not request.user.is_authenticated:
+        destination = reverse("wash_invitation", kwargs={"token": token})
+        return redirect_to_login(destination, reverse("login"))
+    return render(request, "accounts/wash_invitation.html")
 
 
 @never_cache

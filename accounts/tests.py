@@ -1,10 +1,12 @@
 from datetime import timedelta
 from io import StringIO
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.contrib.auth import SESSION_KEY, get_user_model
 from django.contrib.sessions.models import Session
+from django.core import signing
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -12,11 +14,12 @@ from django.db import IntegrityError, connection, models, transaction
 from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.test.runner import DiscoverRunner
 from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 from django.utils import timezone
 
 from .forms import CodeForm, LoginForm, MarketerApplicationForm
 from .models import Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
-from .views import marketer_dashboard, safe_destination
+from .views import invitation_signer, marketer_dashboard, safe_destination
 
 
 class PostgreSQLRunner(DiscoverRunner):
@@ -239,6 +242,7 @@ class MarketerDashboardTests(SimpleTestCase):
             with self.subTest(destination=destination):
                 self.assertEqual(safe_destination(destination), "/welcome/")
 
+    @override_settings(APPCARWASH_INVITATION_SIGNING_KEY="")
     @patch("accounts.views.Marketer.objects.filter")
     def test_read_only_dashboard(self, filter_roles):
         factory = RequestFactory()
@@ -255,6 +259,30 @@ class MarketerDashboardTests(SimpleTestCase):
         self.assertIn("no-store", response.headers["Cache-Control"])
         filter_roles.assert_called_once_with(user_id=1, user__is_active=True, is_active=True)
         self.assertEqual(marketer_dashboard(factory.post("/marketer/")).status_code, 405)
+
+
+@override_settings(APPCARWASH_INVITATION_SIGNING_KEY="wash-invitation-test-key")
+class WashInvitationURLTests(SimpleTestCase):
+    def test_only_canonical_signed_invitation_is_an_allowed_destination(self):
+        token = invitation_signer().sign("501")
+        path = reverse("wash_invitation", kwargs={"token": token})
+        self.assertEqual(safe_destination(path), path)
+        for invalid in ("https://example.org" + path, "//example.org" + path,
+                        path + "?next=/", path + "#fragment", path.replace("501.", "502.")):
+            with self.subTest(destination=invalid):
+                self.assertEqual(safe_destination(invalid), "/welcome/")
+        with override_settings(APPCARWASH_INVITATION_SIGNING_KEY=""):
+            self.assertEqual(safe_destination(path), "/welcome/")
+            self.assertEqual(self.client.get(path).status_code, 404)
+
+    def test_invalid_or_wrong_purpose_tokens_are_not_found(self):
+        wrong_purpose = signing.Signer(
+            key=settings.APPCARWASH_INVITATION_SIGNING_KEY, salt="accounts.mobile-otp", sep=".",
+        ).sign("501")
+        for token in ("invalid", wrong_purpose, invitation_signer().sign(str(2**63)),
+                      invitation_signer().sign("0501"), invitation_signer().sign("0")):
+            with self.subTest(token=token):
+                self.assertEqual(self.client.get(f"/invite/wash/{token}/").status_code, 404)
 
 
 @override_settings(LOCAL_OTP_PREVIEW=True, PREVIEW_MOBILES={"09120000000"})
@@ -563,6 +591,58 @@ class MarketerReviewTests(TestCase):
         Marketer.objects.filter(user=self.applicant).update(is_active=False)
         self.assertEqual(applicant.get("/marketer/").status_code, 403)
         self.assertNotContains(applicant.get("/welcome/"), 'href="/marketer/"')
+
+    @override_settings(APPCARWASH_INVITATION_SIGNING_KEY="wash-invitation-test-key")
+    def test_invitation_uses_the_first_approved_request(self):
+        token = invitation_signer().sign(str(self.item.pk))
+        path = reverse("wash_invitation", kwargs={"token": token})
+        applicant = self.sign_in(self.applicant)
+        self.assertEqual(applicant.get(path).status_code, 404)
+        self.assertEqual(applicant.get("/marketer/").status_code, 403)
+        self.assertRedirects(self.client.post(self.url, {"decision": "approve"}), self.url)
+        dashboard = applicant.get("/marketer/")
+        self.assertContains(dashboard, "لینک دعوت برای کپی")
+        self.assertEqual(urlsplit(dashboard.context["invitation_url"]).path, path)
+        self.assertEqual(invitation_signer().unsign(token), str(self.item.pk))
+        with override_settings(SECRET_KEY="different-session-key"):
+            self.assertEqual(invitation_signer().sign(str(self.item.pk)), token)
+
+        Marketer.objects.filter(user=self.applicant).update(is_active=False)
+        self.assertEqual(applicant.get(path).status_code, 404)
+        self.assertRedirects(
+            applicant.post("/marketer/apply/", {"first_name": "الف", "last_name": "ب"}),
+            "/marketer/apply/",
+        )
+        new_request = MarketerRequest.objects.get(user=self.applicant, status=MarketerRequest.Status.PENDING)
+        new_url = reverse("marketer_review", kwargs={"pk": new_request.pk})
+        self.assertRedirects(self.client.post(new_url, {"decision": "approve"}), new_url)
+        self.assertEqual(applicant.get("/marketer/").context["invitation_url"], dashboard.context["invitation_url"])
+
+    @override_settings(APPCARWASH_INVITATION_SIGNING_KEY="wash-invitation-test-key")
+    def test_inviter_activity_is_rechecked_after_otp_login(self):
+        self.assertRedirects(self.client.post(self.url, {"decision": "approve"}), self.url)
+        token = invitation_signer().sign(str(self.item.pk))
+        path = reverse("wash_invitation", kwargs={"token": token})
+        manager = Client()
+        start = manager.get(path, follow=True)
+        self.assertEqual(start.redirect_chain, [(f"/?next={path}", 302)])
+        self.assertEqual(manager.session["destination"], path)
+        with patch("accounts.models.secrets.randbelow", return_value=1234):
+            page = manager.post("/", {"mobile": self.admin.mobile})
+        verify = {"stage": "verify", "number": page.context["number"], "code": "01234"}
+        manager.post("/", {**verify, "stage": "edit"})
+        self.assertEqual(manager.session["destination"], path)
+        Marketer.objects.filter(user=self.applicant).update(is_active=False)
+        self.assertRedirects(manager.post("/", verify), path, fetch_redirect_response=False)
+        self.assertNotIn("destination", manager.session)
+        self.assertEqual(manager.get(path).status_code, 404)
+        Marketer.objects.filter(user=self.applicant).update(is_active=True)
+        landing = manager.get(path)
+        self.assertContains(landing, 'lang="fa" dir="rtl"')
+        self.assertContains(landing, "max-width: 480px")
+        self.assertNotContains(landing, "<form")
+        User.objects.filter(pk=self.applicant.pk).update(is_active=False)
+        self.assertEqual(manager.get(path).status_code, 404)
 
     def test_inactive_applicant_cannot_be_activated(self):
         User.objects.filter(pk=self.applicant.pk).update(is_active=False)

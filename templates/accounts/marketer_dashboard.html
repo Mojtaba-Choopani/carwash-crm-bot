@@ -25,7 +25,12 @@
     </section>
     <section>
       <h2>دعوت کارواش</h2>
-      <p>هنوز در دسترس نیست</p>
+      {% if invitation_url %}
+        <label for="wash-invitation-url">لینک دعوت برای کپی</label>
+        <input id="wash-invitation-url" type="url" dir="ltr" value="{{ invitation_url }}" readonly>
+      {% else %}
+        <p>هنوز در دسترس نیست</p>
+      {% endif %}
     </section>
     <section>
       <h2>درخواست‌های عضویت</h2>

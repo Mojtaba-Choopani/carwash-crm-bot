@@ -22,6 +22,7 @@ TEMPLATES = [
 ]
 
 SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
+APPCARWASH_INVITATION_SIGNING_KEY = os.getenv("APPCARWASH_INVITATION_SIGNING_KEY", "").strip()
 DEBUG = False
 ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
 ROOT_URLCONF = "config.urls"

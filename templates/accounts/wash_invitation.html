@@ -1,0 +1,21 @@
+{% load static %}
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>دعوت ثبت‌نام کارواش | اپ‌کار</title>
+  <link rel="stylesheet" href="{% static 'css/login.css' %}">
+  <style>
+    main { max-width: 480px; }
+    a { color: #006e71; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>دعوت ثبت‌نام کارواش</h1>
+    <p>دعوت‌نامه معتبر است. فرم ثبت‌نام کارواش هنوز در دسترس نیست.</p>
+    <a href="{% url 'welcome' %}">بازگشت به صفحهٔ خوشامدگویی</a>
+  </main>
+</body>
+</html>
