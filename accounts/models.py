@@ -110,6 +110,7 @@ class CarWashEnrollmentRequest(models.Model):
     longitude = models.DecimalField(max_digits=9, decimal_places=6)
     submitted_at = models.DateTimeField(auto_now_add=True)
     status = models.CharField(max_length=8, choices=Status.choices, default=Status.PENDING)
+    reviewed_at = models.DateTimeField(null=True, editable=False)
 
     class Meta:
         constraints = [
@@ -128,6 +129,37 @@ class CarWashEnrollmentRequest(models.Model):
             models.CheckConstraint(
                 condition=models.Q(status__in=("Pending", "Approved", "Rejected")),
                 name="wash_enrollment_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status="Pending", reviewed_at__isnull=True)
+                    | models.Q(status__in=("Approved", "Rejected"), reviewed_at__isnull=False)
+                ),
+                name="wash_enrollment_review_time_valid",
+            ),
+        ]
+
+
+class CarWash(models.Model):
+    id = models.BigAutoField(primary_key=True)
+    # The source enrollment provides the stable Wash Owner (applicant) and marketer (inviter).
+    enrollment = models.OneToOneField(CarWashEnrollmentRequest, on_delete=models.PROTECT, editable=False)
+    name = models.CharField(max_length=150)
+    manager_first_name = models.CharField(max_length=150)
+    manager_last_name = models.CharField(max_length=150)
+    manager_mobile = models.CharField(max_length=11)
+    address = models.CharField(max_length=500)
+    description = models.TextField(max_length=2000, blank=True)
+    latitude = models.DecimalField(max_digits=9, decimal_places=6)
+    longitude = models.DecimalField(max_digits=9, decimal_places=6)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(latitude__gte=-90, latitude__lte=90), name="wash_latitude_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(longitude__gte=-180, longitude__lte=180), name="wash_longitude_range",
             ),
         ]
 

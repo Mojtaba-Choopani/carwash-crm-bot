@@ -18,7 +18,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .forms import CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
-from .models import CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
+from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 from .views import invitation_signer, marketer_dashboard, safe_destination
 
 
@@ -242,6 +242,15 @@ class MarketerDashboardTests(SimpleTestCase):
             with self.subTest(destination=destination):
                 self.assertEqual(safe_destination(destination), "/welcome/")
 
+    def test_guest_enrollment_review_routes_keep_only_internal_destinations(self):
+        for path in ("/marketer/enrollments/", "/marketer/enrollments/42/"):
+            with self.subTest(path=path):
+                self.assertRedirects(self.client.get(path), f"/?next={path}", fetch_redirect_response=False)
+                self.assertEqual(safe_destination(path), path)
+                self.assertEqual(safe_destination(f"//example.org{path}"), "/welcome/")
+                self.assertEqual(safe_destination(f"{path}?next=/"), "/welcome/")
+        self.assertEqual(safe_destination("/marketer/enrollments/9223372036854775808/"), "/welcome/")
+
     @override_settings(APPCARWASH_INVITATION_SIGNING_KEY="")
     @patch("accounts.views.Marketer.objects.filter")
     def test_read_only_dashboard(self, filter_roles):
@@ -253,8 +262,9 @@ class MarketerDashboardTests(SimpleTestCase):
         for text in ('lang="fa" dir="rtl"', "max-width: 480px", "پنل بازاریابی",
                      "کارواش‌های ثبت‌شده", "دعوت کارواش", "درخواست‌های عضویت"):
             self.assertContains(response, text)
-        self.assertContains(response, "هنوز در دسترس نیست", count=3)
+        self.assertContains(response, "هنوز در دسترس نیست", count=2)
         self.assertContains(response, 'href="/welcome/"', count=1)
+        self.assertContains(response, 'href="/marketer/enrollments/"', count=1)
         self.assertNotContains(response, "<form")
         self.assertIn("no-store", response.headers["Cache-Control"])
         filter_roles.assert_called_once_with(user_id=1, user__is_active=True, is_active=True)
@@ -840,6 +850,131 @@ class MarketerReviewTests(TestCase):
         self.assertEqual(client.get(self.inbox).status_code, 200)
         with override_settings(LOCAL_OTP_PREVIEW=False):
             self.assertEqual(client.get(self.inbox).status_code, 302)
+
+
+@override_settings(
+    LOCAL_OTP_PREVIEW=True,
+    PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"},
+)
+class WashEnrollmentReviewTests(TestCase):
+    inbox = "/marketer/enrollments/"
+
+    def setUp(self):
+        self.marketer = Marketer.objects.create(user=User.objects.create(mobile="09120000000"))
+        self.other = Marketer.objects.create(user=User.objects.create(mobile="09130000000"))
+        self.applicant = User.objects.create(mobile="09140000000")
+        self.enrollment = self.make_enrollment(self.marketer, self.applicant, "کارواش آبی")
+        self.path = reverse("wash_enrollment_review", kwargs={"pk": self.enrollment.pk})
+        self.client = self.sign_in(self.marketer.user)
+
+    def make_enrollment(self, inviter, applicant, name):
+        return CarWashEnrollmentRequest.objects.create(
+            applicant=applicant, inviter=inviter, first_name="سارا", last_name="حسینی",
+            mobile=applicant.mobile, wash_name=name, address="تهران", description="شست‌وشو",
+            latitude="35.700000", longitude="51.400000",
+        )
+
+    def sign_in(self, user, enforce_csrf_checks=False):
+        client = Client(enforce_csrf_checks=enforce_csrf_checks)
+        client.force_login(user)
+        session = client.session
+        session["preview_mobile"] = user.mobile
+        session.save()
+        return client
+
+    def test_lists_and_opens_only_enrollments_assigned_to_the_active_marketer(self):
+        other_enrollment = self.make_enrollment(self.other, self.marketer.user, "کارواش دیگر")
+        other_path = reverse("wash_enrollment_review", kwargs={"pk": other_enrollment.pk})
+        inbox = self.client.get(self.inbox)
+        self.assertContains(inbox, "کارواش آبی")
+        self.assertNotContains(inbox, "کارواش دیگر")
+        self.assertNotContains(inbox, other_path)
+        detail = self.client.get(self.path)
+        self.assertContains(detail, "سارا حسینی")
+        self.assertContains(detail, self.applicant.mobile)
+        self.assertIn("no-store", detail.headers["Cache-Control"])
+        self.assertEqual(self.client.get(other_path).status_code, 404)
+        self.assertEqual(self.client.post(other_path, {"decision": "approve"}).status_code, 404)
+        outsider = self.sign_in(self.applicant)
+        self.assertEqual(outsider.get(self.inbox).status_code, 403)
+        self.assertEqual(outsider.post(self.path, {"decision": "reject"}).status_code, 403)
+        Marketer.objects.filter(pk=self.marketer.pk).update(is_active=False)
+        self.assertEqual(self.client.get(self.inbox).status_code, 403)
+        self.assertEqual(self.client.post(self.path, {"decision": "approve"}).status_code, 403)
+        self.assertFalse(CarWash.objects.exists())
+
+    def test_decision_requires_csrf_and_rejects_tampered_fields(self):
+        strict = self.sign_in(self.marketer.user, enforce_csrf_checks=True)
+        self.assertEqual(strict.post(self.path, {"decision": "approve"}).status_code, 403)
+        page = strict.get(self.path)
+        self.assertContains(page, 'name="csrfmiddlewaretoken"')
+        tampered = strict.post(
+            self.path, {"decision": "approve", "applicant_id": self.marketer.pk},
+            HTTP_X_CSRFTOKEN=strict.cookies["csrftoken"].value,
+        )
+        self.assertEqual(tampered.status_code, 400)
+        response = self.client.post(self.path, {"decision": ["approve", "reject"]})
+        self.assertEqual(response.status_code, 400)
+        self.enrollment.refresh_from_db()
+        self.assertEqual(self.enrollment.status, "Pending")
+        self.assertIsNone(self.enrollment.reviewed_at)
+        self.assertFalse(CarWash.objects.exists())
+
+    def test_approval_locks_the_row_and_registers_one_wash_with_the_original_assignment(self):
+        original_applicant = self.enrollment.applicant_id
+        original_inviter = self.enrollment.inviter_id
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.post(self.path, {"decision": "approve"})
+        self.assertTrue(any("accounts_carwashenrollmentrequest" in query["sql"] and "FOR UPDATE" in query["sql"]
+                            for query in queries))
+        self.assertRedirects(response, self.path)
+        self.enrollment.refresh_from_db()
+        self.assertEqual(self.enrollment.status, "Approved")
+        timestamp = self.enrollment.reviewed_at
+        self.assertIsNotNone(timestamp)
+        wash = CarWash.objects.select_related("enrollment").get()
+        self.assertEqual(wash.enrollment_id, self.enrollment.pk)
+        self.assertEqual(wash.enrollment.applicant_id, original_applicant)
+        self.assertEqual(wash.enrollment.inviter_id, original_inviter)
+        self.assertEqual(wash.name, self.enrollment.wash_name)
+        self.assertEqual(wash.manager_mobile, self.enrollment.mobile)
+        self.assertEqual(wash.address, self.enrollment.address)
+        self.assertEqual(wash.latitude, self.enrollment.latitude)
+        for decision in ("approve", "reject"):
+            self.assertEqual(self.client.post(self.path, {"decision": decision}).status_code, 409)
+        self.enrollment.refresh_from_db()
+        self.assertEqual(self.enrollment.reviewed_at, timestamp)
+        self.assertEqual(CarWash.objects.count(), 1)
+
+    def test_self_approval_is_denied_but_rejection_remains_available(self):
+        own = self.make_enrollment(self.marketer, self.marketer.user, "کارواش خودم")
+        path = reverse("wash_enrollment_review", kwargs={"pk": own.pk})
+        detail = self.client.get(path)
+        self.assertNotContains(detail, 'value="approve"')
+        self.assertContains(detail, 'value="reject"')
+        self.assertEqual(self.client.post(path, {"decision": "approve"}).status_code, 403)
+        self.assertRedirects(self.client.post(path, {"decision": "reject"}), path)
+        own.refresh_from_db()
+        self.assertEqual(own.status, "Rejected")
+        self.assertIsNotNone(own.reviewed_at)
+        self.assertEqual(self.client.post(path, {"decision": "reject"}).status_code, 409)
+        self.assertFalse(CarWash.objects.exists())
+
+    def test_failed_wash_creation_rolls_back_the_decision(self):
+        with patch.object(CarWash.objects, "create", side_effect=IntegrityError):
+            with self.assertRaises(IntegrityError):
+                self.client.post(self.path, {"decision": "approve"})
+        self.enrollment.refresh_from_db()
+        self.assertEqual(self.enrollment.status, "Pending")
+        self.assertIsNone(self.enrollment.reviewed_at)
+        self.assertFalse(CarWash.objects.exists())
+
+    def test_database_requires_review_time_to_match_status(self):
+        enrollments = CarWashEnrollmentRequest.objects.filter(pk=self.enrollment.pk)
+        for values in ({"status": "Rejected"}, {"reviewed_at": timezone.now()}):
+            with self.subTest(values=values), self.assertRaises(IntegrityError) as error, transaction.atomic():
+                enrollments.update(**values)
+            self.assertEqual(error.exception.__cause__.diag.constraint_name, "wash_enrollment_review_time_valid")
 
 
 class IdentityTests(SimpleTestCase):

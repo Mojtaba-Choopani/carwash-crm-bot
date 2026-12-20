@@ -1,0 +1,56 @@
+{% load static %}
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>بررسی عضویت کارواش | اپ‌کار</title>
+  <link rel="stylesheet" href="{% static 'css/login.css' %}">
+  <style>
+    main { max-width: 480px; }
+    a { color: #006e71; display: inline-flex; min-height: 44px; align-items: center; }
+    dt { font-weight: bold; margin-top: 8px; }
+    dd { margin: 0; overflow-wrap: anywhere; }
+    form { display: flex; gap: 10px; }
+    form button { flex: 1; }
+    button[value="reject"] { color: #a52f36; background: #ffedef; }
+  </style>
+</head>
+<body>
+  <main>
+    <a href="{% url 'wash_enrollment_requests' %}">بازگشت به درخواست‌ها</a>
+    <h1>بررسی درخواست عضویت کارواش</h1>
+    <dl>
+      <dt>نام کارواش</dt>
+      <dd>{{ enrollment.wash_name }}</dd>
+      <dt>مدیر کارواش</dt>
+      <dd>{{ enrollment.first_name }} {{ enrollment.last_name }}</dd>
+      <dt>شمارهٔ همراه مدیر</dt>
+      <dd><bdi dir="ltr">{{ enrollment.mobile }}</bdi></dd>
+      <dt>نشانی</dt>
+      <dd>{{ enrollment.address }}</dd>
+      {% if enrollment.description %}
+        <dt>توضیحات</dt>
+        <dd>{{ enrollment.description }}</dd>
+      {% endif %}
+      <dt>موقعیت مکانی</dt>
+      <dd><bdi dir="ltr">{{ enrollment.latitude }}، {{ enrollment.longitude }}</bdi></dd>
+      <dt>زمان ثبت</dt>
+      <dd><bdi dir="ltr">{{ enrollment.submitted_at|date:"Y/m/d H:i" }}</bdi></dd>
+    </dl>
+    {% if conflict %}<p role="alert">این درخواست قبلاً بررسی شده است.</p>{% endif %}
+    {% if enrollment.status == "Pending" %}
+      <p>این درخواست تا زمان تأیید یا رد در انتظار بررسی می‌ماند.</p>
+      {% if own %}<p>تأیید درخواست خودتان مجاز نیست.</p>{% endif %}
+      <form method="post">
+        {% csrf_token %}
+        {% if not own %}<button type="submit" name="decision" value="approve">تأیید</button>{% endif %}
+        <button type="submit" name="decision" value="reject">رد</button>
+      </form>
+    {% else %}
+      <p role="status">{% if enrollment.status == "Approved" %}درخواست تأیید شد.{% else %}درخواست رد شد.{% endif %}</p>
+      <p>زمان بررسی <bdi dir="ltr">{{ enrollment.reviewed_at|date:"Y/m/d H:i" }}</bdi></p>
+    {% endif %}
+  </main>
+</body>
+</html>

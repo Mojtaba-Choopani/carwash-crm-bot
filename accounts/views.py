@@ -17,7 +17,7 @@ from django.views.decorators.debug import sensitive_post_parameters, sensitive_v
 from django.views.decorators.http import require_http_methods, require_POST, require_safe
 
 from .forms import CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
-from .models import CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
+from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 
 
 def preview_allowed(request, mobile):
@@ -65,7 +65,7 @@ def invitation_request_id(token):
 def safe_destination(value):
     welcome_url = reverse("welcome")
     allowed = (welcome_url, welcome_url + "#start", reverse("marketer_application"),
-               reverse("marketer_requests"), reverse("marketer_dashboard"))
+               reverse("marketer_requests"), reverse("marketer_dashboard"), reverse("wash_enrollment_requests"))
     if value in allowed:
         return value
     if not isinstance(value, str):
@@ -77,6 +77,9 @@ def safe_destination(value):
     if match.url_name == "wash_invitation":
         token = match.kwargs["token"]
         if value == reverse("wash_invitation", kwargs={"token": token}) and invitation_request_id(token):
+            return value
+    elif match.url_name == "wash_enrollment_review":
+        if 0 < match.kwargs["pk"] < 2**63 and value == reverse("wash_enrollment_review", kwargs=match.kwargs):
             return value
     return welcome_url
 
@@ -168,6 +171,62 @@ def wash_invitation(request, token):
             }, applicant_id=request.user.pk, status=CarWashEnrollmentRequest.Status.PENDING)
             return redirect("wash_invitation", token=token)
         return render(request, template, context)
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def wash_enrollment_requests(request):
+    if not active_marketer(request.user):
+        raise PermissionDenied
+    enrollments = CarWashEnrollmentRequest.objects.filter(inviter_id=request.user.pk).order_by("-submitted_at", "-pk")
+    return render(request, "accounts/wash_enrollment_requests.html", {"enrollments": enrollments})
+
+
+@never_cache
+@require_http_methods(["GET", "HEAD", "POST"])
+@login_required(login_url="login")
+def wash_enrollment_review(request, pk):
+    if not active_marketer(request.user):
+        raise PermissionDenied
+    if not 0 < pk < 2**63:
+        raise Http404
+
+    template = "accounts/wash_enrollment_review.html"
+    enrollments = CarWashEnrollmentRequest.objects.filter(inviter_id=request.user.pk)
+    if request.method != "POST":
+        enrollment = get_object_or_404(enrollments, pk=pk)
+        return render(request, template, {"enrollment": enrollment, "own": enrollment.applicant_id == request.user.pk})
+
+    with transaction.atomic():
+        enrollment = get_object_or_404(enrollments.select_for_update(), pk=pk)
+        if not active_marketer(request.user):
+            raise PermissionDenied
+        decision = request.POST.get("decision")
+        if (decision not in ("approve", "reject") or len(request.POST.getlist("decision")) != 1
+                or set(request.POST) - {"csrfmiddlewaretoken", "decision"} or request.FILES):
+            return HttpResponseBadRequest("تصمیم معتبر نیست.")
+        if enrollment.status != CarWashEnrollmentRequest.Status.PENDING:
+            return render(request, template, {"enrollment": enrollment, "conflict": True}, status=409)
+
+        approving = decision == "approve"
+        if approving and enrollment.applicant_id == request.user.pk:
+            raise PermissionDenied
+        status = CarWashEnrollmentRequest.Status.APPROVED if approving else CarWashEnrollmentRequest.Status.REJECTED
+        updated = enrollments.filter(
+            pk=pk, status=CarWashEnrollmentRequest.Status.PENDING,
+            inviter__is_active=True, inviter__user__is_active=True,
+        ).update(status=status, reviewed_at=timezone.now())
+        if not updated:
+            raise PermissionDenied
+        if approving:
+            CarWash.objects.create(
+                enrollment=enrollment, name=enrollment.wash_name,
+                manager_first_name=enrollment.first_name, manager_last_name=enrollment.last_name,
+                manager_mobile=enrollment.mobile, address=enrollment.address,
+                description=enrollment.description, latitude=enrollment.latitude, longitude=enrollment.longitude,
+            )
+    return redirect("wash_enrollment_review", pk=pk)
 
 
 @never_cache
