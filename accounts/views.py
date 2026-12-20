@@ -16,7 +16,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_http_methods, require_POST, require_safe
 
-from .forms import CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
+from .forms import CarWashEditForm, CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
 from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 
 
@@ -65,7 +65,8 @@ def invitation_request_id(token):
 def safe_destination(value):
     welcome_url = reverse("welcome")
     allowed = (welcome_url, welcome_url + "#start", reverse("marketer_application"),
-               reverse("marketer_requests"), reverse("marketer_dashboard"), reverse("wash_enrollment_requests"))
+               reverse("marketer_requests"), reverse("marketer_dashboard"), reverse("wash_enrollment_requests"),
+               reverse("marketer_washes"))
     if value in allowed:
         return value
     if not isinstance(value, str):
@@ -78,8 +79,8 @@ def safe_destination(value):
         token = match.kwargs["token"]
         if value == reverse("wash_invitation", kwargs={"token": token}) and invitation_request_id(token):
             return value
-    elif match.url_name == "wash_enrollment_review":
-        if 0 < match.kwargs["pk"] < 2**63 and value == reverse("wash_enrollment_review", kwargs=match.kwargs):
+    elif match.url_name in ("wash_enrollment_review", "marketer_wash_edit"):
+        if 0 < match.kwargs["pk"] < 2**63 and value == reverse(match.url_name, kwargs=match.kwargs):
             return value
     return welcome_url
 
@@ -124,6 +125,55 @@ def marketer_dashboard(request):
             path = reverse("wash_invitation", kwargs={"token": signer.sign(str(request_id))})
             invitation_url = request.build_absolute_uri(path)
     return render(request, "accounts/marketer_dashboard.html", {"invitation_url": invitation_url})
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def marketer_washes(request):
+    if not active_marketer(request.user):
+        raise PermissionDenied
+    washes = CarWash.objects.filter(enrollment__inviter_id=request.user.pk).order_by("name", "pk").values("id", "name")
+    return render(request, "accounts/marketer_washes.html", {"washes": washes})
+
+
+@never_cache
+@require_http_methods(["GET", "HEAD", "POST"])
+@login_required(login_url="login")
+@sensitive_post_parameters()
+def marketer_wash_edit(request, pk):
+    if not active_marketer(request.user):
+        raise PermissionDenied
+    if not 0 < pk < 2**63:
+        raise Http404
+
+    template = "accounts/marketer_wash_edit.html"
+    washes = CarWash.objects.filter(pk=pk, enrollment__inviter_id=request.user.pk)
+    wash = get_object_or_404(washes)
+    if request.method != "POST":
+        form = CarWashEditForm(initial={
+            "wash_name": wash.name, "first_name": wash.manager_first_name, "last_name": wash.manager_last_name,
+            "manager_mobile": wash.manager_mobile, "address": wash.address, "description": wash.description,
+            "latitude": wash.latitude, "longitude": wash.longitude,
+        })
+        return render(request, template, {"form": form})
+
+    form = CarWashEditForm(request.POST)
+    fields = set(request.POST) - {"csrfmiddlewaretoken"}
+    if request.FILES or fields - form.fields.keys() or any(len(request.POST.getlist(field)) != 1 for field in fields):
+        return render(request, template, {"form": form, "invalid": True}, status=400)
+    if not form.is_valid():
+        return render(request, template, {"form": form}, status=400)
+
+    data = form.cleaned_data
+    updated = washes.filter(enrollment__inviter__is_active=True, enrollment__inviter__user__is_active=True).update(
+        name=data["wash_name"], manager_first_name=data["first_name"], manager_last_name=data["last_name"],
+        manager_mobile=data["manager_mobile"], address=data["address"], description=data["description"],
+        latitude=data["latitude"], longitude=data["longitude"],
+    )
+    if not updated:
+        raise Http404
+    return redirect("marketer_washes")
 
 
 @never_cache

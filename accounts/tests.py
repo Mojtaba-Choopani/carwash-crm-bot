@@ -1,4 +1,5 @@
 from datetime import timedelta
+from decimal import Decimal
 from io import StringIO
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -17,7 +18,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
-from .forms import CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
+from .forms import CarWashEditForm, CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
 from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 from .views import invitation_signer, marketer_dashboard, safe_destination
 
@@ -251,6 +252,14 @@ class MarketerDashboardTests(SimpleTestCase):
                 self.assertEqual(safe_destination(f"{path}?next=/"), "/welcome/")
         self.assertEqual(safe_destination("/marketer/enrollments/9223372036854775808/"), "/welcome/")
 
+    def test_guest_wash_routes_keep_only_internal_destinations(self):
+        for path in ("/marketer/washes/", "/marketer/washes/42/edit/"):
+            with self.subTest(path=path):
+                self.assertRedirects(self.client.get(path), f"/?next={path}", fetch_redirect_response=False)
+                self.assertEqual(safe_destination(path), path)
+                self.assertEqual(safe_destination(f"//example.org{path}"), "/welcome/")
+                self.assertEqual(safe_destination(f"{path}?next=/"), "/welcome/")
+
     @override_settings(APPCARWASH_INVITATION_SIGNING_KEY="")
     @patch("accounts.views.Marketer.objects.filter")
     def test_read_only_dashboard(self, filter_roles):
@@ -262,9 +271,10 @@ class MarketerDashboardTests(SimpleTestCase):
         for text in ('lang="fa" dir="rtl"', "max-width: 480px", "پنل بازاریابی",
                      "کارواش‌های ثبت‌شده", "دعوت کارواش", "درخواست‌های عضویت"):
             self.assertContains(response, text)
-        self.assertContains(response, "هنوز در دسترس نیست", count=2)
+        self.assertContains(response, "هنوز در دسترس نیست", count=1)
         self.assertContains(response, 'href="/welcome/"', count=1)
         self.assertContains(response, 'href="/marketer/enrollments/"', count=1)
+        self.assertContains(response, 'href="/marketer/washes/"', count=1)
         self.assertNotContains(response, "<form")
         self.assertIn("no-store", response.headers["Cache-Control"])
         filter_roles.assert_called_once_with(user_id=1, user__is_active=True, is_active=True)
@@ -427,6 +437,17 @@ class ApplicationFormTests(SimpleTestCase):
                              ("latitude", "NaN"), ("longitude", "Infinity")):
             with self.subTest(field=field, value=value):
                 self.assertEqual(set(CarWashEnrollmentForm({**data, field: value}).errors), {field})
+
+    def test_wash_edit_validates_contact_number_and_coordinates(self):
+        data = {"first_name": "سارا", "last_name": "حسینی", "wash_name": "کارواش آبی",
+                "manager_mobile": "۰۹۱۲۰۰۰۰۰۰۰", "address": "تهران", "latitude": "90", "longitude": "-180"}
+        valid = CarWashEditForm(data)
+        self.assertTrue(valid.is_valid())
+        self.assertEqual(valid.cleaned_data["manager_mobile"], "09120000000")
+        for field, value in (("manager_mobile", "08120000000"), ("manager_mobile", ""),
+                             ("latitude", "90.000001"), ("longitude", "-180.000001")):
+            with self.subTest(field=field, value=value):
+                self.assertEqual(set(CarWashEditForm({**data, field: value}).errors), {field})
 
 
 @override_settings(LOCAL_OTP_PREVIEW=True, PREVIEW_MOBILES={"09120000000"})
@@ -858,6 +879,12 @@ class MarketerReviewTests(TestCase):
 )
 class WashEnrollmentReviewTests(TestCase):
     inbox = "/marketer/enrollments/"
+    wash_list = "/marketer/washes/"
+    edit_data = {
+        "wash_name": "کارواش ویرایش‌شده", "first_name": "مینا", "last_name": "رضایی",
+        "manager_mobile": "۰۹۱۵۰۰۰۰۰۰۰", "address": "نشانی تازه", "description": "توضیحات تازه",
+        "latitude": "36.123456", "longitude": "52.654321",
+    }
 
     def setUp(self):
         self.marketer = Marketer.objects.create(user=User.objects.create(mobile="09120000000"))
@@ -975,6 +1002,64 @@ class WashEnrollmentReviewTests(TestCase):
             with self.subTest(values=values), self.assertRaises(IntegrityError) as error, transaction.atomic():
                 enrollments.update(**values)
             self.assertEqual(error.exception.__cause__.diag.constraint_name, "wash_enrollment_review_time_valid")
+
+    def test_registered_wash_list_empty_and_scoped_to_its_marketer(self):
+        empty = self.client.get(self.wash_list)
+        self.assertContains(empty, "هنوز کارواشی برای شما ثبت نشده است.")
+        self.assertContains(empty, 'lang="fa" dir="rtl"')
+        self.assertContains(empty, "max-width: 480px")
+        self.assertRedirects(self.client.post(self.path, {"decision": "approve"}), self.path)
+        wash = CarWash.objects.get(enrollment=self.enrollment)
+        self.assertContains(self.client.get(self.wash_list), wash.name)
+        self.assertContains(self.client.get(self.wash_list), reverse("marketer_wash_edit", kwargs={"pk": wash.pk}))
+        other = self.sign_in(self.other.user)
+        self.assertNotContains(other.get(self.wash_list), wash.name)
+        self.assertEqual(self.sign_in(self.applicant).get(self.wash_list).status_code, 403)
+
+    def test_wash_edit_persists_allowed_fields_and_preserves_enrollment_and_login(self):
+        self.assertRedirects(self.client.post(self.path, {"decision": "approve"}), self.path)
+        wash = CarWash.objects.get(enrollment=self.enrollment)
+        path = reverse("marketer_wash_edit", kwargs={"pk": wash.pk})
+        source_before = CarWashEnrollmentRequest.objects.values().get(pk=self.enrollment.pk)
+        editor = self.sign_in(self.marketer.user, enforce_csrf_checks=True)
+        form = editor.get(path)
+        self.assertContains(form, 'lang="fa" dir="rtl"')
+        self.assertContains(form, "max-width: 480px")
+        self.assertContains(form, self.enrollment.mobile)
+        self.assertEqual(editor.post(path, self.edit_data).status_code, 403)
+        response = editor.post(path, self.edit_data, HTTP_X_CSRFTOKEN=editor.cookies["csrftoken"].value)
+        self.assertRedirects(response, self.wash_list)
+        wash.refresh_from_db()
+        self.assertEqual(
+            (wash.name, wash.manager_first_name, wash.manager_last_name, wash.manager_mobile,
+             wash.address, wash.description, wash.latitude, wash.longitude),
+            ("کارواش ویرایش‌شده", "مینا", "رضایی", "09150000000", "نشانی تازه", "توضیحات تازه",
+             Decimal("36.123456"), Decimal("52.654321")),
+        )
+        self.assertEqual(wash.enrollment_id, self.enrollment.pk)
+        self.assertEqual(CarWashEnrollmentRequest.objects.values().get(pk=self.enrollment.pk), source_before)
+        self.applicant.refresh_from_db()
+        self.assertEqual(self.applicant.mobile, self.enrollment.mobile)
+        self.assertContains(editor.get(self.wash_list), self.edit_data["wash_name"])
+
+    def test_wash_edit_rejects_other_marketers_invalid_fields_and_inactive_roles(self):
+        self.assertRedirects(self.client.post(self.path, {"decision": "approve"}), self.path)
+        wash = CarWash.objects.get(enrollment=self.enrollment)
+        path = reverse("marketer_wash_edit", kwargs={"pk": wash.pk})
+        other = self.sign_in(self.other.user)
+        self.assertEqual(other.get(path).status_code, 404)
+        self.assertEqual(other.post(path, self.edit_data).status_code, 404)
+        for field, value in (("enrollment_id", wash.pk), ("applicant_id", self.other.pk),
+                             ("inviter_id", self.other.pk), ("manager_mobile", "invalid"),
+                             ("latitude", "91"), ("longitude", "-181")):
+            with self.subTest(field=field):
+                self.assertEqual(self.client.post(path, {**self.edit_data, field: value}).status_code, 400)
+        Marketer.objects.filter(pk=self.marketer.pk).update(is_active=False)
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.assertEqual(self.client.post(path, self.edit_data).status_code, 403)
+        wash.refresh_from_db()
+        self.assertEqual(wash.name, self.enrollment.wash_name)
+        self.assertEqual(wash.enrollment_id, self.enrollment.pk)
 
 
 class IdentityTests(SimpleTestCase):

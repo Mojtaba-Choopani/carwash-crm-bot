@@ -62,6 +62,18 @@ class CarWashEnrollmentForm(forms.Form):
     )
 
 
+class CarWashEditForm(CarWashEnrollmentForm):
+    manager_mobile = forms.CharField(
+        label="شماره همراه تماس مدیر", strip=False,
+        widget=forms.TextInput(attrs={"type": "tel", "dir": "ltr", "inputmode": "numeric", "maxlength": 11}),
+    )
+    field_order = ("wash_name", "first_name", "last_name", "manager_mobile", "address",
+                   "description", "latitude", "longitude")
+
+    def clean_manager_mobile(self):
+        return normalize_mobile(self.cleaned_data["manager_mobile"])
+
+
 class CodeForm(forms.Form):
     code = forms.CharField(
         strip=False,

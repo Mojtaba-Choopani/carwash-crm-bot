@@ -1,0 +1,39 @@
+{% load static %}
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>کارواش‌های ثبت‌شده | اپ‌کار</title>
+  <link rel="stylesheet" href="{% static 'css/login.css' %}">
+  <style>
+    main { max-width: 480px; background: none; padding: 0; border: 0; box-shadow: none; }
+    a { color: #006e71; display: inline-flex; align-items: center; min-height: 44px; }
+    ul { list-style: none; margin: 12px 0 0; padding: 0; }
+    li { display: flex; justify-content: space-between; align-items: center; gap: 12px;
+         margin-bottom: 10px; padding: 8px 16px; border: 1px solid #dfe8ec;
+         border-radius: 18px; background: white; }
+    li strong { overflow-wrap: anywhere; min-width: 0; }
+    li a { flex-shrink: 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <a href="{% url 'marketer_dashboard' %}">بازگشت به پنل بازاریابی</a>
+    <h1>کارواش‌های ثبت‌شده</h1>
+    <p>تعداد کارواش‌های شما <bdi dir="ltr">{{ washes|length }}</bdi></p>
+    {% if washes %}
+      <ul>
+        {% for wash in washes %}
+          <li>
+            <strong>{{ wash.name }}</strong>
+            <a href="{% url 'marketer_wash_edit' wash.id %}" aria-label="ویرایش اطلاعات {{ wash.name }}">ویرایش اطلاعات</a>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p>هنوز کارواشی برای شما ثبت نشده است.</p>
+    {% endif %}
+  </main>
+</body>
+</html>
