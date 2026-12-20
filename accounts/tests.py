@@ -1062,6 +1062,114 @@ class WashEnrollmentReviewTests(TestCase):
         self.assertEqual(wash.enrollment_id, self.enrollment.pk)
 
 
+@override_settings(
+    LOCAL_OTP_PREVIEW=True,
+    PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"},
+)
+class WashOwnerDashboardTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.owner = User.objects.create(mobile="09120000000")
+        cls.other_owner = User.objects.create(mobile="09130000000")
+        cls.inviter = Marketer.objects.create(user=User.objects.create(mobile="09140000000"))
+        cls.wash = cls.register_wash(cls.owner, "کارواش آبی", "سارا", "حسینی")
+        cls.other_wash = cls.register_wash(cls.other_owner, "کارواش سبز", "مینا", "رضایی")
+
+    @classmethod
+    def register_wash(cls, owner, name, first_name, last_name):
+        enrollment = CarWashEnrollmentRequest.objects.create(
+            applicant=owner, inviter=cls.inviter, first_name=first_name, last_name=last_name,
+            mobile=owner.mobile, wash_name=name, address="تهران", latitude="35.7", longitude="51.4",
+            status=CarWashEnrollmentRequest.Status.APPROVED, reviewed_at=timezone.now(),
+        )
+        return CarWash.objects.create(
+            enrollment=enrollment, name=name, manager_first_name=first_name, manager_last_name=last_name,
+            manager_mobile=owner.mobile, address="تهران", latitude="35.7", longitude="51.4",
+        )
+
+    def sign_in(self, user):
+        self.client.force_login(user)
+        session = self.client.session
+        session["preview_mobile"] = user.mobile
+        session.save()
+
+    def test_single_wash_dashboard_and_welcome_entry(self):
+        self.sign_in(self.owner)
+        entry = reverse("owner_washes")
+        dashboard = reverse("owner_wash_dashboard", kwargs={"pk": self.wash.pk})
+        self.assertContains(self.client.get(reverse("welcome")), f'href="{entry}"')
+        response = self.client.get(entry, follow=True)
+        self.assertRedirects(response, dashboard, fetch_redirect_response=False)
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        for label in (
+            self.wash.name, "سارا حسینی", 'lang="fa" dir="rtl"', "max-width: 480px",
+            "وضعیت فعلی کارواش", "زمان انتظار مشتری", "میانگین امتیاز", "تعداد شرکت‌کنندگان",
+            "درخواست‌های ثبت‌نام در انتظار تأیید", "اعلام وضعیت هنوز در دسترس نیست",
+            "مدیریت مشتریان", "کد QR کارواش", "در انتظار تأیید", "مدیران کارواش", "دعوت مدیر", "پیام‌ها",
+        ):
+            self.assertContains(response, label)
+        self.assertContains(response, "هنوز در دسترس نیست", count=12)
+        self.assertNotContains(response, self.other_wash.name)
+        self.assertNotContains(response, "انتخاب کارواش دیگر")
+        self.assertEqual(self.client.post(dashboard).status_code, 405)
+
+    def test_selector_lists_only_owned_washes_and_keeps_each_wash_separate(self):
+        second = self.register_wash(self.owner, "کارواش سفید", "علی", "کریمی")
+        self.sign_in(self.owner)
+        entry = reverse("owner_washes")
+        first_path = reverse("owner_wash_dashboard", kwargs={"pk": self.wash.pk})
+        second_path = reverse("owner_wash_dashboard", kwargs={"pk": second.pk})
+        selector = self.client.get(entry)
+        for path, wash in ((first_path, self.wash), (second_path, second)):
+            self.assertContains(selector, f'href="{path}"')
+            self.assertContains(selector, wash.name)
+        self.assertNotContains(selector, self.other_wash.name)
+        self.assertNotContains(self.client.get(first_path), second.name)
+        detail = self.client.get(second_path)
+        self.assertContains(detail, "علی کریمی")
+        self.assertContains(detail, "انتخاب کارواش دیگر")
+        self.assertNotContains(detail, self.wash.name)
+
+    def test_inviter_and_other_owner_cannot_open_another_wash(self):
+        entry = reverse("owner_washes")
+        dashboard = reverse("owner_wash_dashboard", kwargs={"pk": self.wash.pk})
+        self.sign_in(self.inviter.user)
+        self.assertNotContains(self.client.get(reverse("welcome")), f'href="{entry}"')
+        self.assertEqual(self.client.get(entry).status_code, 403)
+        self.assertEqual(self.client.get(dashboard).status_code, 404)
+        self.sign_in(self.other_owner)
+        self.assertEqual(self.client.get(dashboard).status_code, 404)
+        for invalid_pk in (0, 2**63):
+            invalid = reverse("owner_wash_dashboard", kwargs={"pk": invalid_pk})
+            self.assertEqual(self.client.get(invalid).status_code, 404)
+
+    def test_dual_role_and_account_deactivation(self):
+        Marketer.objects.create(user=self.owner)
+        self.sign_in(self.owner)
+        welcome = self.client.get(reverse("welcome"))
+        self.assertContains(welcome, 'href="/owner/washes/"')
+        self.assertContains(welcome, 'href="/marketer/"')
+        self.assertEqual(self.client.get(reverse("marketer_dashboard")).status_code, 200)
+        dashboard = reverse("owner_wash_dashboard", kwargs={"pk": self.wash.pk})
+        User.objects.filter(pk=self.owner.pk).update(is_active=False)
+        self.assertRedirects(self.client.get(dashboard), f"/?next={dashboard}", fetch_redirect_response=False)
+        self.assertNotContains(self.client.get(reverse("welcome")), 'href="/owner/washes/"')
+
+    def test_otp_returns_to_the_canonical_dashboard(self):
+        entry = reverse("owner_washes")
+        dashboard = reverse("owner_wash_dashboard", kwargs={"pk": self.wash.pk})
+        self.assertRedirects(self.client.get(entry), f"/?next={entry}", fetch_redirect_response=False)
+        self.assertRedirects(self.client.get(dashboard), f"/?next={dashboard}")
+        for unsafe in (f"//example.org{dashboard}", f"{dashboard}?next=/", "/owner/washes/0/"):
+            self.assertEqual(safe_destination(unsafe), reverse("welcome"))
+        with patch("accounts.models.secrets.randbelow", return_value=1234):
+            issue = self.client.post(reverse("login"), {"mobile": self.owner.mobile})
+        response = self.client.post(reverse("login"), {
+            "stage": "verify", "number": issue.context["number"], "code": "01234",
+        })
+        self.assertRedirects(response, dashboard)
+
+
 class IdentityTests(SimpleTestCase):
     def test_mobile_identity(self):
         self.assertIs(get_user_model(), User)

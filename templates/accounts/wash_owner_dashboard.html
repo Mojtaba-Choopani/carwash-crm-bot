@@ -1,0 +1,86 @@
+{% load static %}
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>داشبورد مالک کارواش | اپ‌کار</title>
+  <link rel="stylesheet" href="{% static 'css/login.css' %}">
+  <style>
+    main { width: 100%; max-width: 480px; padding: 0; background: none; border: 0; box-shadow: none; }
+    nav { display: flex; flex-wrap: wrap; column-gap: 20px; }
+    a { color: #006e71; }
+    nav a, .wash-list a { display: inline-flex; min-height: 44px; align-items: center; }
+    h1 { margin: 0; font-size: 24px; overflow-wrap: anywhere; }
+    h2 { margin: 0 0 8px; font-size: 17px; }
+    p { margin: 0; color: #486274; }
+    .banner { margin-bottom: 12px; padding: 18px; border-radius: 20px;
+              background: linear-gradient(112deg, #096c78, #10354f 80%); color: white; }
+    .banner h1 { color: inherit; }
+    .banner p { margin-top: 4px; color: #dbf6f7; overflow-wrap: anywhere; }
+    .panel, .tile { padding: 12px 14px; background: white; border: 1px solid #dfe8ec; border-radius: 16px; }
+    .panel, section { margin-bottom: 12px; }
+    dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0; }
+    dt, .tile strong { font-weight: 700; }
+    dd { margin: 2px 0 0; color: #486274; }
+    .tiles, .wash-list { list-style: none; padding: 0; margin: 0; }
+    .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .tile small { display: block; margin-top: 4px; color: #486274; }
+    .wash-list li + li { border-top: 1px solid #dfe8ec; }
+    .wash-list a { width: 100%; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <main>
+    <nav aria-label="ناوبری داشبورد">
+      <a href="{% url 'welcome' %}">صفحهٔ خوشامدگویی</a>
+      {% if has_other_washes %}<a href="{% url 'owner_washes' %}">انتخاب کارواش دیگر</a>{% endif %}
+    </nav>
+    {% if wash %}
+      <header class="banner">
+        <h1>{{ wash.name }}</h1>
+        <p>مدیر کارواش {{ wash.manager_first_name }} {{ wash.manager_last_name }}</p>
+      </header>
+      <section class="panel" aria-labelledby="status-heading">
+        <h2 id="status-heading">وضعیت کارواش</h2>
+        <dl>
+          <div><dt>وضعیت فعلی کارواش</dt><dd>هنوز در دسترس نیست</dd></div>
+          <div><dt>زمان انتظار مشتری</dt><dd>هنوز در دسترس نیست</dd></div>
+        </dl>
+        <p>اعلام وضعیت هنوز در دسترس نیست.</p>
+      </section>
+      <section class="panel" aria-labelledby="survey-heading">
+        <h2 id="survey-heading">خلاصهٔ نظرسنجی</h2>
+        <dl>
+          <div><dt>میانگین امتیاز</dt><dd>هنوز در دسترس نیست</dd></div>
+          <div><dt>تعداد شرکت‌کنندگان</dt><dd>هنوز در دسترس نیست</dd></div>
+        </dl>
+      </section>
+      <section aria-labelledby="shortcuts-heading">
+        <h2 id="shortcuts-heading">دسترسی سریع</h2>
+        <ul class="tiles">
+          <li class="tile"><strong>مدیریت مشتریان</strong><small>هنوز در دسترس نیست</small></li>
+          <li class="tile"><strong>کد QR کارواش</strong><small>هنوز در دسترس نیست</small></li>
+          <li class="tile"><strong>در انتظار تأیید</strong><small>هنوز در دسترس نیست</small></li>
+          <li class="tile"><strong>مدیران کارواش</strong><small>هنوز در دسترس نیست</small></li>
+          <li class="tile"><strong>دعوت مدیر</strong><small>هنوز در دسترس نیست</small></li>
+          <li class="tile"><strong>پیام‌ها</strong><small>هنوز در دسترس نیست</small></li>
+        </ul>
+      </section>
+      <section class="panel" aria-labelledby="requests-heading">
+        <h2 id="requests-heading">درخواست‌های ثبت‌نام در انتظار تأیید</h2>
+        <p>هنوز در دسترس نیست</p>
+      </section>
+    {% else %}
+      <section class="panel" aria-labelledby="choose-wash">
+        <h1 id="choose-wash">انتخاب کارواش</h1>
+        <ul class="wash-list">
+          {% for choice in washes %}
+            <li><a href="{% url 'owner_wash_dashboard' pk=choice.id %}">{{ choice.name }}</a></li>
+          {% endfor %}
+        </ul>
+      </section>
+    {% endif %}
+  </main>
+</body>
+</html>

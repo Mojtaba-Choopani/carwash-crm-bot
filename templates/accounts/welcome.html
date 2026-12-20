@@ -55,6 +55,10 @@
       <h1>به اپ‌کار خوش آمدید</h1>
       <p>مدیریت مشتریان کارواش</p>
     </header>
+    {% if wash_owner %}
+      <h2>مدیریت کارواش</h2>
+      <a class="entry" href="{% url 'owner_washes' %}">داشبورد مالک کارواش</a>
+    {% endif %}
     {% if admin %}
       <h2>پیام‌ها</h2>
       <a class="entry" href="{% url 'marketer_requests' %}">درخواست‌های بازاریابی</a>

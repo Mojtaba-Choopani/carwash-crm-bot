@@ -66,7 +66,7 @@ def safe_destination(value):
     welcome_url = reverse("welcome")
     allowed = (welcome_url, welcome_url + "#start", reverse("marketer_application"),
                reverse("marketer_requests"), reverse("marketer_dashboard"), reverse("wash_enrollment_requests"),
-               reverse("marketer_washes"))
+               reverse("marketer_washes"), reverse("owner_washes"))
     if value in allowed:
         return value
     if not isinstance(value, str):
@@ -79,7 +79,7 @@ def safe_destination(value):
         token = match.kwargs["token"]
         if value == reverse("wash_invitation", kwargs={"token": token}) and invitation_request_id(token):
             return value
-    elif match.url_name in ("wash_enrollment_review", "marketer_wash_edit"):
+    elif match.url_name in ("wash_enrollment_review", "marketer_wash_edit", "owner_wash_dashboard"):
         if 0 < match.kwargs["pk"] < 2**63 and value == reverse(match.url_name, kwargs=match.kwargs):
             return value
     return welcome_url
@@ -97,6 +97,15 @@ def active_marketer(user):
     ).exists()
 
 
+def owned_washes(user):
+    if not user.is_authenticated or not user.is_active:
+        return CarWash.objects.none()
+    return CarWash.objects.filter(
+        enrollment__applicant_id=user.pk,
+        enrollment__status=CarWashEnrollmentRequest.Status.APPROVED,
+    )
+
+
 @never_cache
 @require_safe
 def welcome(request):
@@ -104,7 +113,31 @@ def welcome(request):
         "signed_in": request.user.is_authenticated,
         "admin": active_admin(request.user),
         "marketer": active_marketer(request.user),
+        "wash_owner": owned_washes(request.user).exists(),
     })
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def owner_wash_dashboard(request, pk=None):
+    template = "accounts/wash_owner_dashboard.html"
+    washes = owned_washes(request.user)
+    if pk is not None:
+        if not 0 < pk < 2**63:
+            raise Http404
+        wash = get_object_or_404(washes.values("name", "manager_first_name", "manager_last_name"), pk=pk)
+        return render(request, template, {
+            "wash": wash,
+            "has_other_washes": washes.exclude(pk=pk).exists(),
+        })
+
+    choices = list(washes.order_by("name", "pk").values("id", "name"))
+    if not choices:
+        raise PermissionDenied
+    if len(choices) == 1:
+        return redirect("owner_wash_dashboard", pk=choices[0]["id"])
+    return render(request, template, {"washes": choices})
 
 
 @never_cache
