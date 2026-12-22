@@ -1,6 +1,7 @@
 import hmac
 import secrets
 from datetime import timedelta
+from math import ceil
 
 from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
@@ -242,6 +243,88 @@ class WashAdmin(models.Model):
             models.UniqueConstraint(fields=["wash", "user"], name="unique_wash_admin_membership"),
         ]
         indexes = [models.Index(fields=["user", "is_active"], name="admin_user_access")]
+
+
+class CustomerRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "Pending", "در انتظار تأیید"
+        APPROVED = "Approved", "تأیید شده"
+        REJECTED = "Rejected", "رد شده"
+        EXPIRED = "Expired", "منقضی شده"
+
+    lifetime = timedelta(hours=24)
+    id = models.BigAutoField(primary_key=True)
+    customer = models.ForeignKey(User, on_delete=models.PROTECT, related_name="customer_requests")
+    wash = models.ForeignKey(CarWash, on_delete=models.PROTECT)
+    kind = models.CharField(max_length=16, default="Registration", editable=False)
+    scan_id = models.UUIDField(editable=False)
+    full_name = models.CharField(max_length=300)
+    mobile = models.CharField(max_length=11)
+    submitted_at = models.DateTimeField(default=timezone.now, editable=False)
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.PENDING)
+    reviewed_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True, related_name="customer_reviews")
+    reviewed_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["customer"], condition=models.Q(status="Pending"),
+                                    name="one_pending_customer_request"),
+            models.CheckConstraint(condition=models.Q(kind="Registration", mobile__regex=r"^09[0-9]{9}$")
+                                   & ~models.Q(full_name=""), name="customer_registration_fields"),
+            models.CheckConstraint(condition=(
+                models.Q(status__in=["Pending", "Expired"], reviewed_by__isnull=True, reviewed_at__isnull=True)
+                | (models.Q(status__in=["Approved", "Rejected"], reviewed_by__isnull=False,
+                            reviewed_at__isnull=False, reviewed_at__gte=models.F("submitted_at"),
+                            reviewed_at__lt=models.F("submitted_at") + timedelta(hours=24))
+                   & ~models.Q(customer=models.F("reviewed_by")))
+            ), name="customer_decision_valid"),
+        ]
+        indexes = [models.Index(fields=["wash", "status", "submitted_at"], name="customer_request_inbox")]
+
+    @classmethod
+    def pending(cls, now):
+        return cls.objects.filter(status=cls.Status.PENDING, submitted_at__gt=now - cls.lifetime)
+
+    @classmethod
+    def expire_for(cls, customer_id, now):
+        # Called only on writes while holding the customer's row lock.
+        cls.objects.filter(customer_id=customer_id, status=cls.Status.PENDING,
+                           submitted_at__lte=now - cls.lifetime).update(status=cls.Status.EXPIRED)
+
+    @property
+    def deadline(self):
+        return self.submitted_at + self.lifetime
+
+    @property
+    def remaining_seconds(self):
+        return max(0, ceil((self.deadline - timezone.now()).total_seconds()))
+
+    @property
+    def effective_status(self):
+        if self.status == self.Status.PENDING and timezone.now() >= self.deadline:
+            return self.Status.EXPIRED
+        return self.status
+
+
+class CustomerMembership(models.Model):
+    id = models.BigAutoField(primary_key=True)
+    customer = models.ForeignKey(User, on_delete=models.PROTECT)
+    wash = models.ForeignKey(CarWash, on_delete=models.PROTECT)
+    registration = models.OneToOneField(CustomerRequest, on_delete=models.PROTECT)
+    joined_at = models.DateTimeField()
+    promo_enabled = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["customer", "wash"], name="one_customer_membership_per_wash"),
+        ]
+
+
+class Visit(models.Model):
+    id = models.BigAutoField(primary_key=True)
+    membership = models.ForeignKey(CustomerMembership, on_delete=models.PROTECT)
+    request = models.OneToOneField(CustomerRequest, on_delete=models.PROTECT)
+    approved_at = models.DateTimeField()
 
 
 class MobileOTP(models.Model):

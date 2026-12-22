@@ -25,6 +25,7 @@ from .forms import CarWashEditForm, CarWashEnrollmentForm, CodeForm, LoginForm, 
 from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 from .views import invitation_signer, marketer_dashboard, safe_destination
 from .models import CarWashStatus, WashAdmin, WashAdminRequest
+from .models import CustomerMembership, CustomerRequest, Visit
 from .views import ADMIN_SALT, QR_SALT, qr_target
 
 
@@ -1113,7 +1114,8 @@ class WashOwnerDashboardTests(TestCase):
             "مدیریت مشتریان", "کد QR کارواش", "در انتظار تأیید", "مدیران کارواش", "دعوت مدیر", "پیام‌ها",
         ):
             self.assertContains(response, label)
-        self.assertContains(response, "هنوز در دسترس نیست", count=5)
+        self.assertContains(response, "هنوز در دسترس نیست", count=3)
+        self.assertContains(response, reverse("customer_requests", args=[self.wash.pk]))
         for route in ("admin_list", "admin_invitation", "admin_requests", "wash_status", "wash_qr"):
             self.assertContains(response, 'href="{}"'.format(reverse(route, args=[self.wash.pk])))
         self.assertNotContains(response, self.other_wash.name)
@@ -1640,6 +1642,193 @@ class WashQRTests(AdminFixtures, TestCase):
         self.assertIn("no-store", page["Cache-Control"])
 
 
+class RegistrationFixtures(AdminFixtures):
+    def scan(self, client, wash):
+        return client.get(urlsplit(qr_target(wash)).path).url
+
+    def register(self, client=None, user=None, wash=None):
+        client = client or self.person_client
+        url = self.scan(client, wash or self.wash)
+        data = {"full_name": "مشتری اول", "mobile": (user or self.person).mobile}
+        self.assertRedirects(client.post(url, data), url)
+        return CustomerRequest.objects.get(customer=user or self.person, status="Pending")
+
+    def detail(self, item):
+        return reverse("customer_review", args=[item.wash_id, item.pk])
+
+
+@override_settings(LOCAL_OTP_PREVIEW=True, APPCARWASH_INVITATION_SIGNING_KEY="isolated-test-key",
+                   APPCARWASH_QR_BASE_URL="https://wash.example",
+                   PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"})
+class RegistrationTests(RegistrationFixtures, TestCase):
+    def test_mobile_validation_csrf_and_scan_replacement(self):
+        dashboard = self.owner_client.get(reverse("owner_wash_dashboard", args=[self.wash.pk]))
+        self.assertContains(dashboard, qr_target(self.wash))
+        url = self.scan(self.person_client, self.wash)
+        self.assertContains(self.person_client.get(url), "readonly")
+        for bad in ({"mobile": self.owner.mobile}, {"full_name": " "}, {"wash": 2},
+                    {"mobile": [self.person.mobile, self.person.mobile]}):
+            self.assertIn(self.person_client.post(url, self.data | bad).status_code, (200, 400))
+        strict = self.signed(self.person, strict=True)
+        self.assertEqual(strict.post(self.scan(strict, self.wash), self.data).status_code, 403)
+        self.scan(self.person_client, self.second)
+        self.assertEqual(self.person_client.post(url, self.data).status_code, 410)
+        self.assertFalse(CustomerRequest.objects.exists())
+
+    def test_scan_submission_limit(self):
+        start = timezone.now()
+        with patch("accounts.views.timezone.now", return_value=start):
+            url = self.scan(self.person_client, self.wash)
+        end = start + timedelta(hours=1)
+        for offset in (0, 1):
+            with patch("accounts.views.timezone.now", return_value=end + timedelta(microseconds=offset)):
+                self.assertEqual(self.person_client.post(url, self.data).status_code, 410)
+        with patch("accounts.views.timezone.now", return_value=end - timedelta(microseconds=1)):
+            self.assertEqual(self.person_client.post(url, self.data).status_code, 302)
+
+    def test_pending_global_reject_and_retry(self):
+        item = self.register()
+        other = self.scan(self.person_client, self.second)
+        self.assertContains(self.person_client.get(other), "درخواست قبلی")
+        self.assertEqual(self.person_client.post(other, self.data).status_code, 409)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            CustomerRequest.objects.create(wash=self.second, customer=self.person, scan_id=item.scan_id,
+                                           full_name="مشتری", mobile=self.person.mobile)
+        self.assertRedirects(self.owner_client.post(self.detail(item), {"decision": "reject"}), self.detail(item))
+        self.assertFalse(Visit.objects.exists())
+        self.assertFalse(CustomerMembership.objects.exists())
+        self.assertRedirects(self.person_client.post(other, self.data), other)
+        self.assertEqual(CustomerRequest.objects.get(status="Pending").wash, self.second)
+
+    def test_rejection_same_scan(self):
+        url = self.scan(self.person_client, self.wash)
+        self.person_client.post(url, self.data)
+        item = CustomerRequest.objects.get()
+        self.owner_client.post(self.detail(item), {"decision": "reject"})
+        self.assertContains(self.person_client.get(url), "درخواست رد شد")
+        self.assertRedirects(self.person_client.post(url, self.data), url)
+        self.assertEqual(CustomerRequest.objects.count(), 2)
+
+    def test_approval_boundary_first_visit_and_isolation(self):
+        item = self.register()
+        at = item.deadline - timedelta(microseconds=1)
+        with patch("accounts.views.timezone.now", return_value=at):
+            self.assertEqual(self.owner_client.post(self.detail(item), {"decision": "approve"}).status_code, 302)
+        item.refresh_from_db()
+        member = CustomerMembership.objects.get(registration=item)
+        visit = Visit.objects.get(request=item, membership=member)
+        self.assertEqual((at, at, at), (item.reviewed_at, member.joined_at, visit.approved_at))
+        self.assertTrue(member.promo_enabled)
+        self.assertEqual(item.reviewed_by, self.owner)
+        self.assertEqual(self.owner_client.post(self.detail(item), {"decision": "reject"}).status_code, 409)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            CustomerRequest.objects.filter(pk=item.pk).update(status="Rejected")
+        new = self.scan(self.person_client, self.wash)
+        self.assertContains(self.person_client.get(new), "عضو این کارواش")
+        self.assertEqual(self.person_client.post(new, self.data).status_code, 409)
+        other = self.register(wash=self.second)
+        self.signed(self.other).post(self.detail(other), {"decision": "approve"})
+        self.assertEqual(CustomerMembership.objects.filter(customer=self.person).count(), 2)
+        self.assertEqual(Visit.objects.filter(membership=member).count(), 1)
+
+    def test_expiry_no_get_write_late_decision(self):
+        item = self.register()
+        with patch("accounts.views.timezone.now", return_value=item.deadline):
+            self.assertContains(self.owner_client.get(self.detail(item)), "مهلت ۲۴ ساعته")
+            self.assertNotContains(self.owner_client.get(reverse("customer_requests", args=[self.wash.pk])),
+                                   item.full_name)
+            item.refresh_from_db()
+            self.assertEqual(item.status, "Pending")
+            for action in ("approve", "reject"):
+                self.assertEqual(self.owner_client.post(self.detail(item), {"decision": action}).status_code, 409)
+        self.assertEqual(CustomerRequest.objects.get().status, "Expired")
+        self.assertFalse(CustomerMembership.objects.exists())
+        self.assertFalse(Visit.objects.exists())
+
+    def test_expiry_requires_rescan_and_releases_global_slot(self):
+        item = self.register()
+        with patch("accounts.views.timezone.now", return_value=item.deadline - timedelta(minutes=5)):
+            early = self.scan(self.person_client, self.second)
+        with patch("accounts.views.timezone.now", return_value=item.deadline):
+            self.assertEqual(self.person_client.post(early, self.data).status_code, 410)
+            self.register(wash=self.second)
+        item.refresh_from_db()
+        self.assertEqual(item.status, "Expired")
+
+    def test_manager_permissions_and_csrf(self):
+        admin = self.approve()
+        item = self.register(self.signed(self.other), self.other)
+        url = self.detail(item)
+        self.assertContains(self.person_client.get(url), item.mobile)
+        self.assertEqual(self.person_client.get(reverse("customer_requests", args=[self.wash.pk])).status_code, 404)
+        data = {"decision": "approve"}
+        self.assertEqual(self.signed(self.owner, True).post(url, data).status_code, 403)
+        self.assertEqual(self.owner_client.post(url, data | {"wash": 1}).status_code, 400)
+        self.assertEqual(self.signed(self.other).get(reverse("customer_review", args=[self.second.pk, item.pk])).status_code, 404)
+        WashAdmin.objects.filter(pk=admin.pk).update(is_active=False)
+        self.assertEqual(self.person_client.post(url, data).status_code, 404)
+        WashAdmin.objects.filter(pk=admin.pk).update(is_active=True)
+        self.assertRedirects(self.person_client.post(url, data), url)
+        self.assertEqual(Visit.objects.count(), 1)
+
+    def test_self_review_forbidden(self):
+        item = self.register(self.owner_client, self.owner)
+        self.assertEqual(self.owner_client.get(self.detail(item)).status_code, 404)
+        self.assertEqual(self.owner_client.post(self.detail(item), {"decision": "approve"}).status_code, 404)
+        self.assertFalse(Visit.objects.exists())
+
+    def test_rollback_on_visit_failure(self):
+        item = self.register()
+        with patch.object(Visit.objects, "create", side_effect=IntegrityError), self.assertRaises(IntegrityError):
+            self.owner_client.post(self.detail(item), {"decision": "approve"})
+        self.assertFalse(CustomerMembership.objects.exists())
+        self.assertEqual(CustomerRequest.objects.get().status, "Pending")
+
+
+@override_settings(LOCAL_OTP_PREVIEW=True, APPCARWASH_INVITATION_SIGNING_KEY="isolated-test-key",
+                   APPCARWASH_QR_BASE_URL="https://wash.example",
+                   PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"})
+class RegistrationRaceTests(RegistrationFixtures, TransactionTestCase):
+    def race(self, posts):
+        barrier = Barrier(2, timeout=10)
+
+        def worker(client, path, data):
+            try:
+                barrier.wait()
+                return client.post(path, data).status_code
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [pool.submit(worker, *post) for post in posts]
+            self.assertEqual(sorted(r.result(timeout=25) for r in results), [302, 409])
+
+    def test_simultaneous_washes(self):
+        other = self.signed(self.person)
+        self.race([(self.person_client, self.scan(self.person_client, self.wash), self.data),
+                   (other, self.scan(other, self.second), self.data)])
+        self.assertEqual(CustomerRequest.objects.count(), 1)
+
+    def test_two_managers(self):
+        self.approve()
+        item = self.register(self.signed(self.other), self.other)
+        self.race([(manager, self.detail(item), {"decision": "approve"})
+                   for manager in (self.owner_client, self.person_client)])
+        self.assertEqual(CustomerMembership.objects.count(), 1)
+        self.assertEqual(Visit.objects.count(), 1)
+
+    def test_conflicting_decisions(self):
+        self.approve()
+        item = self.register(self.signed(self.other), self.other)
+        self.race([(self.owner_client, self.detail(item), {"decision": "approve"}),
+                   (self.person_client, self.detail(item), {"decision": "reject"})])
+        item.refresh_from_db()
+        self.assertIn(item.status, ("Approved", "Rejected"))
+        expected = int(item.status == "Approved")
+        self.assertEqual(CustomerMembership.objects.count(), expected)
+        self.assertEqual(Visit.objects.count(), expected)
+
+
 class IdentityTests(SimpleTestCase):
     def test_mobile_identity(self):
         self.assertIs(get_user_model(), User)
@@ -1659,7 +1848,8 @@ class IdentityTests(SimpleTestCase):
         self.assertEqual(
             {field.name for field in User._meta.get_fields() if not field.concrete},
             {"marketerrequest", "superadmin", "marketer", "carwashenrollmentrequest",
-             "admin_applications", "admin_reviews", "washadmin", "carwashstatus"},
+             "admin_applications", "admin_reviews", "washadmin", "carwashstatus",
+             "customer_requests", "customer_reviews", "customermembership"},
         )
         self.assertIs(User._meta.get_field("carwashstatus").field, CarWashStatus._meta.get_field("reported_by"))
         for role in (SuperAdmin, Marketer):

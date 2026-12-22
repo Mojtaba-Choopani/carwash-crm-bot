@@ -8,6 +8,13 @@
   <h1>پیام‌ها و درخواست‌ها</h1>
   <p>{{ wash.name }}</p>
 </header>
+<h2>درخواست‌های ثبت‌نام مشتریان</h2>
+{% for item in registrations %}
+  <section class="panel registration">
+    <a href="{% url 'customer_review' wash.id item.pk %}">{{ item.full_name }}</a>
+    <p data-seconds="{{ item.remaining_seconds|stringformat:'d' }}">{{ item.deadline|timeuntil }}</p>
+  </section>
+{% empty %}<p class="panel">درخواست مشتری برای بررسی موجود نیست.</p>{% endfor %}
 <h2>عضویت ادمین در انتظار بررسی</h2>
 {% for item in pending %}
   <section class="panel">

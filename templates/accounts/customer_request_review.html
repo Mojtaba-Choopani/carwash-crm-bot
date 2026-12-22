@@ -1,0 +1,29 @@
+{% extends "accounts/wash_owner_dashboard.html" %}
+{% block title %}درخواست ثبت‌نام مشتری{% endblock %}
+{% block content %}
+<nav><a href="{% url home item.wash_id %}">بازگشت به داشبورد</a></nav>
+<header class="banner"><h1>درخواست ثبت‌نام مشتری</h1><p>{{ item.wash.name }}</p></header>
+<section class="panel registration">
+  <h2>ثبت مشتری جدید</h2>
+  <p>{{ item.full_name }}</p>
+  <p><bdi dir="ltr">{{ item.mobile }}</bdi></p>
+  <p>زمان ارسال: <bdi dir="ltr">{{ item.submitted_at|date:"Y/m/d H:i" }}</bdi></p>
+  {% if state == 'Pending' %}
+    <p class="validity">مهلت تعیین تکلیف این درخواست ۲۴ ساعت از زمان ثبت است. پس از پایان مهلت، درخواست منقضی می‌شود و مشتری باید کد کارواش را مجدداً اسکن کند.</p>
+    <p data-seconds="{{ item.remaining_seconds|stringformat:'d' }}">{{ item.deadline|timeuntil }}</p>
+    <p>این درخواست برای مدیر اصلی و تمام ادمین‌های فعال و تأییدشده همین کارواش ارسال می‌شود. تا تعیین تکلیف این درخواست، مشتری در هیچ کارواشی امکان ثبت درخواست ثبت‌نام یا مراجعه دیگری ندارد.</p>
+    <p>با تأیید ثبت‌نام، اولین مراجعه مشتری نیز در سابقه همان کارواش ثبت می‌شود.</p>
+    <form method="post" class="actions">
+      {% csrf_token %}
+      <button name="decision" value="approve">تأیید</button>
+      <button name="decision" value="reject" class="negative">رد درخواست</button>
+    </form>
+  {% elif state == 'Approved' %}
+    <p role="status" class="confirmed">ثبت‌نام تأیید شد. اولین مراجعه ثبت شد.</p>
+  {% elif state == 'Rejected' %}
+    <p role="status" class="negative">درخواست رد شد.</p>
+  {% else %}
+    <p role="alert" class="negative">مهلت ۲۴ ساعته این درخواست پایان یافته است؛ درخواست منقضی شده و دیگر قابل تأیید نیست.</p>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,22 @@
+{% extends "accounts/wash_owner_dashboard.html" %}
+{% block title %}مشتریان در انتظار تأیید{% endblock %}
+{% block content %}
+<nav><a href="{% url 'owner_wash_dashboard' wash.id %}">بازگشت به داشبورد</a></nav>
+<header class="banner"><h1>مشتریان در انتظار تأیید</h1><p>{{ wash.name }}</p></header>
+<p class="validity">هر درخواست ثبت‌نام مشتری از زمان ایجاد، ۲۴ ساعت برای بررسی اعتبار دارد. با تأیید ثبت‌نام، اولین مراجعه هم ثبت می‌شود.</p>
+{% for item in registrations %}
+  <section class="panel registration">
+    {% url 'customer_review' wash.id item.pk as review %}
+    <h2><a href="{{ review }}">{{ item.full_name }}</a></h2>
+    <p><bdi dir="ltr">{{ item.mobile }}</bdi></p>
+    <p>زمان ارسال: <bdi dir="ltr">{{ item.submitted_at|date:"Y/m/d H:i" }}</bdi></p>
+    <p class="validity" data-seconds="{{ item.remaining_seconds|stringformat:'d' }}">{{ item.deadline|timeuntil }}</p>
+    <p>تا تعیین تکلیف این درخواست، مشتری در هیچ کارواشی امکان ثبت درخواست ثبت‌نام یا مراجعه دیگری ندارد.</p>
+    <form method="post" action="{{ review }}" class="actions">
+      {% csrf_token %}
+      <button name="decision" value="approve">تأیید</button>
+      <button name="decision" value="reject" class="negative">رد درخواست</button>
+    </form>
+  </section>
+{% empty %}<p class="panel">درخواستی در انتظار بررسی نیست.</p>{% endfor %}
+{% endblock %}

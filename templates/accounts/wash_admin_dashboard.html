@@ -26,7 +26,12 @@
   </section>
   <section class="panel">
     <h2>ثبت‌نام و مراجعه</h2>
-    <p>درخواست مشتری برای بررسی موجود نیست.</p>
+    <h3>درخواست مشتری</h3>
+    {% for item in registrations %}
+      <div class="registration"><a href="{% url 'customer_review' item.wash_id item.pk %}">{{ item.full_name }}</a>
+        <p data-seconds="{{ item.remaining_seconds|stringformat:'d' }}">{{ item.deadline|timeuntil }}</p>
+      </div>
+    {% empty %}<p>درخواست مشتری برای بررسی موجود نیست.</p>{% endfor %}
   </section>
 {% endif %}
 {% endblock %}

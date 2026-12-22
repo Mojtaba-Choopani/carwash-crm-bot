@@ -25,7 +25,8 @@ from django.views.decorators.http import require_http_methods, require_POST, req
 
 from .forms import CarWashEditForm, CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
 from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
-from .forms import WashAdminApplicationForm
+from .forms import CustomerRegistrationForm, WashAdminApplicationForm
+from .models import CustomerMembership, CustomerRequest, Visit
 from .models import CarWashStatus, WashAdmin, WashAdminRequest
 
 
@@ -100,7 +101,7 @@ def safe_destination(value):
         return value
     elif match.url_name in ("wash_enrollment_review", "marketer_wash_edit", "owner_wash_dashboard",
                             "admin_invitation", "admin_requests", "admin_review", "admin_list", "admin_home",
-                            "wash_status", "wash_qr", "wash_qr_svg"):
+                            "wash_status", "wash_qr", "wash_qr_svg", "customer_requests", "customer_review"):
         if all(0 < key < 2**63 for key in match.kwargs.values()) and value == reverse(match.url_name, kwargs=match.kwargs):
             return value
     return welcome_url
@@ -148,10 +149,13 @@ def owner_wash_dashboard(request, pk=None):
     if pk is not None:
         if not 0 < pk < 2**63:
             raise Http404
-        wash = get_object_or_404(washes.values("id", "name", "manager_first_name", "manager_last_name"), pk=pk)
+        wash = get_object_or_404(washes.only("id", "name", "manager_first_name", "manager_last_name"), pk=pk)
         return render(request, template, {
             "wash": wash,
             "has_other_washes": washes.exclude(pk=pk).exists(),
+            "customer_count": CustomerMembership.objects.filter(wash_id=pk).count(),
+            "registrations": registration_inbox(pk, request.user),
+            "preview_scan": qr_target(wash) if settings.LOCAL_OTP_PREVIEW else None,
             **wash_status_context(pk),
         })
 
@@ -237,23 +241,136 @@ def qr_scan(request, token):
     return redirect("qr_destination", scan_id=scan_id)
 
 
-def scanned_wash(request, scan_id):
-    scan = request.session.get("qr_scan")
+def scanned_wash(scan, scan_id, now):
     if not scan or scan["id"] != str(scan_id):
         return None
-    elapsed = timezone.now() - datetime.fromisoformat(scan["at"])
+    elapsed = now - datetime.fromisoformat(scan["at"])
     if not timedelta() <= elapsed < timedelta(hours=1):
         return None
     return scan_washes().only("id", "name").filter(pk=scan["wash"]).first()
 
 
+def registration_page(request, scan_id, customer, scan, now, form=None):
+    wash = scanned_wash(scan, scan_id, now)
+    rows = CustomerRequest.objects.filter(customer=customer)
+    last = rows.filter(scan_id=scan_id).order_by("-pk").first()
+    context = {"wash": wash, "last": last}
+    if not wash:
+        if last and scan and scan["id"] == str(scan_id) and form is None:
+            context.update(wash=last.wash, closed=True)
+            return render(request, "accounts/qr_scan.html", context)
+        return render(request, "accounts/qr_scan.html", status=410)
+    scanned_at = datetime.fromisoformat(scan["at"])
+    if CustomerMembership.objects.filter(customer=customer, wash=wash).exists():
+        context["member"] = True
+    elif CustomerRequest.pending(now).filter(customer=customer).exists():
+        context["blocked"] = True
+    elif rows.filter(status__in=["Expired", "Pending"], submitted_at__gt=scanned_at - CustomerRequest.lifetime).exists():
+        return render(request, "accounts/qr_scan.html", status=410)
+    elif form is not None and form.is_valid():
+        CustomerRequest.objects.create(customer=customer, wash=wash, scan_id=scan_id,
+                                       full_name=form.cleaned_data["full_name"], mobile=customer.mobile,
+                                       submitted_at=now)
+        return redirect("qr_destination", scan_id=scan_id)
+    else:
+        context["form"] = form or CustomerRegistrationForm(initial={"mobile": customer.mobile})
+        context["scan_seconds"] = ceil((scanned_at + timedelta(hours=1) - now).total_seconds())
+    return render(request, "accounts/qr_scan.html", context,
+                  status=409 if form is not None and "form" not in context else 200)
+
+
+@never_cache
+@require_http_methods(["GET", "HEAD", "POST"])
+def qr_destination(request, scan_id):
+    scan = request.session.get("qr_scan")
+    if not request.user.is_authenticated:
+        if request.method == "POST" or not scanned_wash(scan, scan_id, timezone.now()):
+            return render(request, "accounts/qr_scan.html", status=410)
+        return redirect_to_login(request.path, login_url=reverse("login"))
+    if request.method != "POST":
+        return registration_page(request, scan_id, request.user, scan, timezone.now())
+    if (request.FILES or set(request.POST) - {"csrfmiddlewaretoken", "mobile", "full_name"}
+            or any(len(request.POST.getlist(k)) != 1 for k in ("mobile", "full_name"))):
+        return HttpResponseBadRequest("اطلاعات ثبت‌نام معتبر نیست.")
+    with transaction.atomic():
+        customer = get_object_or_404(User.objects.select_for_update(), pk=request.user.pk, is_active=True)
+        session = request.session.load()
+        if session.get(auth.SESSION_KEY) != str(customer.pk):
+            raise PermissionDenied
+        now = timezone.now()
+        CustomerRequest.expire_for(customer.pk, now)
+        form = CustomerRegistrationForm(request.POST, initial={"mobile": customer.mobile})
+        return registration_page(request, scan_id, customer, session.get("qr_scan"), now, form)
+
+
+def registration_inbox(pk, user):
+    return CustomerRequest.pending(timezone.now()).filter(
+        wash_id=pk, kind="Registration",
+    ).exclude(customer=user).order_by("submitted_at", "pk")
+
+
 @never_cache
 @require_safe
-def qr_destination(request, scan_id):
-    wash = scanned_wash(request, scan_id)
-    if wash and not request.user.is_authenticated:
-        return redirect_to_login(request.path, login_url=reverse("login"))
-    return render(request, "accounts/qr_scan.html", {"wash": wash}, status=200 if wash else 410)
+@login_required(login_url="login")
+def customer_requests(request, pk):
+    wash = owner_target(request, pk)
+    return render(request, "accounts/customer_requests.html", {
+        "wash": wash, "registrations": registration_inbox(pk, request.user),
+    })
+
+
+def registration_manager(user, pk, lock=False):
+    if owned_washes(user).filter(pk=pk).exists():
+        return "owner_wash_dashboard"
+    admins = admin_memberships(user).filter(wash_id=pk)
+    if lock:
+        admins = admins.select_for_update(of=("self",))
+    get_object_or_404(admins.only("id"))
+    return "admin_home"
+
+
+@never_cache
+@require_http_methods(["GET", "HEAD", "POST"])
+@login_required(login_url="login")
+def customer_review(request, pk, request_id):
+    if not all(0 < key < 2**63 for key in (pk, request_id)):
+        raise Http404
+    home = registration_manager(request.user, pk)
+    rows = CustomerRequest.objects.filter(wash_id=pk, kind="Registration").exclude(customer=request.user)
+    item = get_object_or_404(rows, pk=request_id)
+    if request.method != "POST":
+        return render(request, "accounts/customer_request_review.html", {
+            "item": item, "home": home, "state": item.effective_status,
+        })
+    decision = posted_choice(request, "decision", ("approve", "reject"))
+    if not decision:
+        return HttpResponseBadRequest("تصمیم معتبر نیست.")
+    with transaction.atomic():
+        # Lock both users in ID order, then the assignment and request.
+        users = {u.pk: u for u in User.objects.select_for_update().filter(
+            pk__in=[request.user.pk, item.customer_id]).order_by("pk")}
+        manager = users[request.user.pk]
+        if not manager.is_active:
+            raise PermissionDenied
+        registration_manager(manager, pk, lock=True)
+        item = get_object_or_404(rows.select_for_update(), pk=request_id)
+        now = timezone.now()
+        if item.status != "Pending" or now >= item.deadline:
+            CustomerRequest.expire_for(item.customer_id, now)
+            return render(request, "accounts/customer_request_review.html", {
+                "item": item, "home": home, "state": item.effective_status,
+            }, status=409)
+        if decision == "approve" and not users[item.customer_id].is_active:
+            return HttpResponse("حساب مشتری غیرفعال است.", status=409)
+        item.status = "Approved" if decision == "approve" else "Rejected"
+        item.reviewed_by = manager
+        item.reviewed_at = now
+        item.save(update_fields=["status", "reviewed_by", "reviewed_at"])
+        if decision == "approve":
+            membership = CustomerMembership.objects.create(customer_id=item.customer_id, wash_id=pk,
+                                                           registration=item, joined_at=now)
+            Visit.objects.create(membership=membership, request=item, approved_at=now)
+    return redirect("customer_review", pk=pk, request_id=request_id)
 
 
 WASH_STATUSES = {
@@ -355,6 +472,7 @@ def admin_requests(request, pk):
     rows = WashAdminRequest.objects.filter(wash=wash).order_by("-submitted_at", "-pk")
     return render(request, "accounts/wash_admin_requests.html", {
         "wash": wash, "pending": rows.filter(status="Pending"), "history": rows.exclude(status="Pending"),
+        "registrations": registration_inbox(pk, request.user),
     })
 
 
@@ -444,6 +562,7 @@ def admin_dashboard(request, pk=None):
     membership = get_object_or_404(choices, wash_id=pk)
     return render(request, "accounts/wash_admin_dashboard.html", {
         "name": membership["wash__name"], "multiple": choices.exclude(wash_id=pk).exists(),
+        "registrations": registration_inbox(pk, request.user),
     })
 
 

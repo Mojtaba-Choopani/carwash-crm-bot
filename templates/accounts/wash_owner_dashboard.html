@@ -32,6 +32,12 @@
     .tile a, .panel a { display: flex; align-items: center; min-height: 44px; }
     .actions { display: flex; gap: 10px; }
     .negative { background: #ffedef; color: #a52f36; }
+    .registration { padding: 10px 0; border-top: 1px solid #dfe8ec; }
+    .registration time, .registration bdi { display: inline-block; }
+    .registration a { flex-wrap: wrap; gap: 6px; }
+    .confirmed { color: #16865a; }
+    .registration button { min-height: 44px; }
+    .registration button.negative { background: white; border: 1px solid currentColor; }
     textarea { width: 100%; padding: 10px; font: inherit; border: 1px solid #cddce4;
                border-radius: 10px; resize: vertical; overflow-wrap: anywhere; }
     .panel label { margin-top: 12px; }
@@ -59,6 +65,7 @@
       <header class="banner">
         <h1>{{ wash.name }}</h1>
         <p>مدیر کارواش {{ wash.manager_first_name }} {{ wash.manager_last_name }}</p>
+        <p>تعداد مشتریان ثبت‌نام‌شده: {{ customer_count }}</p>
       </header>
       <section class="panel" aria-labelledby="status-heading">
         <h2 id="status-heading">وضعیت فعلی کارواش</h2>
@@ -80,7 +87,7 @@
         <ul class="tiles">
           <li class="tile"><strong>مدیریت مشتریان</strong><small>هنوز در دسترس نیست</small></li>
           <li class="tile"><a href="{% url 'wash_qr' wash.id %}"><span><strong>کد QR کارواش</strong><small>ثبت‌نام و ثبت مراجعه</small></span></a></li>
-          <li class="tile"><strong>در انتظار تأیید</strong><small>هنوز در دسترس نیست</small></li>
+          <li class="tile"><a href="{% url 'customer_requests' wash.id %}">در انتظار تأیید ({{ registrations|length }})</a></li>
           <li class="tile"><a href="{% url 'admin_list' wash.id %}"><strong>مدیران کارواش</strong></a></li>
           <li class="tile"><a href="{% url 'admin_invitation' wash.id %}"><strong>دعوت مدیر</strong></a></li>
           <li class="tile"><a href="{% url 'admin_requests' wash.id %}"><strong>پیام‌ها</strong></a></li>
@@ -88,8 +95,13 @@
       </section>
       <section class="panel" aria-labelledby="requests-heading">
         <h2 id="requests-heading">درخواست‌های ثبت‌نام در انتظار تأیید</h2>
-        <p>هنوز در دسترس نیست</p>
+        {% for item in registrations %}
+          <div class="registration"><a href="{% url 'customer_review' wash.id item.pk %}">{{ item.full_name }}</a>
+            <p data-seconds="{{ item.remaining_seconds|stringformat:'d' }}">مهلت باقی‌مانده: {{ item.deadline|timeuntil }}</p>
+          </div>
+        {% empty %}<p>درخواستی در انتظار بررسی نیست.</p>{% endfor %}
       </section>
+      {% if preview_scan %}<nav><a href="{{ preview_scan }}">پیوند اسکن آزمایشی برای مرورگر دیگر</a></nav>{% endif %}
     {% else %}
       <section class="panel" aria-labelledby="choose-wash">
         <h1 id="choose-wash">انتخاب کارواش</h1>
@@ -102,6 +114,24 @@
     {% endif %}
     {% endblock %}
   </main>
+  <script>
+    for (const label of document.querySelectorAll('[data-seconds]')) {
+      const end = performance.now() + Number(label.dataset.seconds) * 1000;
+      function tick() {
+        const left = end - performance.now();
+        if (left <= 0) {
+          label.textContent = 'مهلت پایان یافت.';
+          label.closest('section')?.querySelectorAll('button').forEach(button => button.disabled = true);
+          return;
+        }
+        const minutes = Math.ceil(left / 60000);
+        label.textContent = 'مهلت باقی‌مانده: ' + Math.floor(minutes / 60).toLocaleString('fa-IR')
+          + ' ساعت و ' + (minutes % 60).toLocaleString('fa-IR') + ' دقیقه';
+        setTimeout(tick, Math.min(60000, left));
+      }
+      tick();
+    }
+  </script>
   {% if remaining_ms != None %}
   <script>
     const remaining = {{ remaining_ms|stringformat:"d" }};

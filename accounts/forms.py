@@ -5,7 +5,7 @@ from django import forms
 from .validators import DIGITS, normalize_mobile
 
 
-class WashAdminApplicationForm(forms.Form):
+class CustomerRegistrationForm(forms.Form):
     full_name = forms.CharField(
         label="نام و نام خانوادگی", max_length=300,
         widget=forms.TextInput(attrs={"autocomplete": "name"}),
@@ -22,6 +22,10 @@ class WashAdminApplicationForm(forms.Form):
         if normalize_mobile(self.cleaned_data["mobile"]) != self.initial["mobile"]:
             raise forms.ValidationError("شماره همراه باید با حساب شما یکسان باشد.")
         return self.initial["mobile"]
+
+
+class WashAdminApplicationForm(CustomerRegistrationForm):
+    pass
 
 
 class LoginForm(forms.Form):

@@ -2,12 +2,37 @@
 {% block title %}اسکن کد QR کارواش{% endblock %}
 {% block content %}
 <header class="banner">
-  <h1>اسکن کد QR کارواش</h1>
+  <h1>{% if wash %}ثبت‌نام در {{ wash.name }}{% else %}اسکن کد QR کارواش{% endif %}</h1>
+  {% if form %}<p>جهت تکمیل ثبت‌نام و اطلاع‌رسانی‌های کارواش شامل طرح‌های تخفیف و وضعیت خدمت‌رسانی کارواش، لطفاً اطلاعات زیر را وارد نمایید.</p>{% endif %}
 </header>
 <section class="panel">
   {% if wash %}
-    <h2>{{ wash.name }}</h2>
-    <p>ثبت‌نام مشتری و ثبت مراجعه هنوز در دسترس نیست.</p>
+    <h2>فرم ثبت‌نام مشتری</h2>
+    {% if last.effective_status == 'Approved' %}
+      <p class="confirmed" role="status">عضویت و اولین مراجعه تأیید شد.</p>
+    {% elif last.effective_status == 'Rejected' %}
+      <p role="status" class="negative">درخواست رد شد.</p>
+    {% elif last.effective_status == 'Expired' %}
+      <p role="alert" class="negative">مهلت درخواست تمام شد. لطفاً کد کارواش را مجدداً اسکن کنید.</p>
+    {% elif last.effective_status == 'Pending' %}
+      <p class="confirmed" role="status">درخواست ثبت‌نام شما ارسال شده و تا تعیین تکلیف مدیران در وضعیت انتظار است. مهلت تعیین تکلیف ۲۴ ساعت از زمان ارسال است. در این مدت در هیچ کارواشی امکان ثبت درخواست جدید ندارید.</p>
+      <p data-seconds="{{ last.remaining_seconds|stringformat:'d' }}">{{ last.deadline|timeuntil }}</p>
+    {% endif %}
+    {% if member %}
+      <p>شما عضو این کارواش هستید. ثبت مراجعه هنوز در دسترس نیست.</p>
+    {% elif blocked and last.effective_status != 'Pending' %}
+      <p role="alert" class="negative">درخواست قبلی شما هنوز در انتظار تعیین تکلیف است. تا تأیید، رد یا انقضای آن، امکان ثبت درخواست ثبت‌نام یا مراجعه در هیچ کارواشی را ندارید.</p>
+    {% elif closed and last.effective_status == 'Rejected' %}
+      <p>برای ثبت‌نام دوباره کد کارواش را اسکن کنید.</p>
+    {% elif form %}
+      <p class="validity">پس از اسکن QR Code، یک ساعت فرصت دارید فرم ثبت‌نام را تکمیل و ارسال کنید. در صورت پایان این زمان، باید QR Code را مجدداً اسکن کنید.</p>
+      <p data-seconds="{{ scan_seconds|stringformat:'d' }}"></p>
+      <form method="post" class="registration">
+        {% csrf_token %}
+        {{ form.as_p }}
+        <button type="submit">تکمیل ثبت‌نام</button>
+      </form>
+    {% endif %}
   {% else %}
     <p role="alert">نشست QR معتبر نیست؛ لطفاً کد کارواش را مجدداً اسکن کنید.</p>
   {% endif %}
