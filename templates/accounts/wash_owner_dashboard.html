@@ -36,6 +36,16 @@
                border-radius: 10px; resize: vertical; overflow-wrap: anywhere; }
     .panel label { margin-top: 12px; }
     .panel input[type=text] { text-align: right; }
+    .status-link { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px;
+                   border-radius: 12px; background: white; color: #006e71; font-weight: bold; }
+    .status-card { text-align: right; border: 2px solid transparent; border-radius: 16px; padding: 12px 16px; }
+    .status-card[aria-pressed=true] { border-color: currentColor; }
+    .status-card b { font-size: 17px; }
+    .status-card span { display: block; color: #152f44; font-size: 13px; font-weight: normal; }
+    .wash-state { padding: 11px; margin: 10px 0; border-radius: 9px; color: #152f44; }
+    .wash-state p { color: #152f44; }
+    .wash-state b { font-size: 19px; }
+    .validity { margin: 14px 0; padding: 12px; color: #78500b; background: #fff6e3; border-radius: 12px; }
   </style>
 </head>
 <body>
@@ -51,12 +61,12 @@
         <p>مدیر کارواش {{ wash.manager_first_name }} {{ wash.manager_last_name }}</p>
       </header>
       <section class="panel" aria-labelledby="status-heading">
-        <h2 id="status-heading">وضعیت کارواش</h2>
-        <dl>
-          <div><dt>وضعیت فعلی کارواش</dt><dd>هنوز در دسترس نیست</dd></div>
-          <div><dt>زمان انتظار مشتری</dt><dd>هنوز در دسترس نیست</dd></div>
-        </dl>
-        <p>اعلام وضعیت هنوز در دسترس نیست.</p>
+        <h2 id="status-heading">وضعیت فعلی کارواش</h2>
+        <div class="wash-state" style="background: {{ appearance.2 }}">
+          <b style="color: {{ appearance.1 }}">● {% if report %}{{ report.get_status_display }}{% else %}اعلام نشده{% endif %}</b>
+          <p>زمان انتظار مشتری: {{ appearance.0 }}</p>
+        </div>
+        <a class="status-link" href="{% url 'wash_status' wash.id %}">اعلام وضعیت</a>
       </section>
       <section class="panel" aria-labelledby="survey-heading">
         <h2 id="survey-heading">خلاصهٔ نظرسنجی</h2>
@@ -92,5 +102,27 @@
     {% endif %}
     {% endblock %}
   </main>
+  {% if remaining_ms != None %}
+  <script>
+    const remaining = {{ remaining_ms|stringformat:"d" }};
+    const started = performance.now();
+    function revalidate() {
+      if (!document.hidden) location.reload();
+    }
+    if (remaining > 0) {
+      setTimeout(revalidate, remaining);
+      const age = document.getElementById("status-age");
+      function updateAge() {
+        const elapsed = 3600000 - remaining + performance.now() - started;
+        if (elapsed >= 3600000) return;
+        age.textContent = Math.floor(elapsed / 60000).toLocaleString("fa-IR") + " دقیقه پیش";
+        setTimeout(updateAge, 60000 - elapsed % 60000);
+      }
+      if (age) updateAge();
+    }
+    document.addEventListener("visibilitychange", revalidate);
+    window.addEventListener("pageshow", event => { if (event.persisted) revalidate(); });
+  </script>
+  {% endif %}
 </body>
 </html>

@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from math import ceil
 
 from django.conf import settings
 from django.contrib import auth
@@ -20,7 +21,7 @@ from django.views.decorators.http import require_http_methods, require_POST, req
 from .forms import CarWashEditForm, CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
 from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 from .forms import WashAdminApplicationForm
-from .models import WashAdmin, WashAdminRequest
+from .models import CarWashStatus, WashAdmin, WashAdminRequest
 
 
 def preview_allowed(request, mobile):
@@ -90,7 +91,8 @@ def safe_destination(value):
         if invitation_request_id(token, salt=ADMIN_SALT) and value == reverse(match.url_name, args=[token]):
             return value
     elif match.url_name in ("wash_enrollment_review", "marketer_wash_edit", "owner_wash_dashboard",
-                            "admin_invitation", "admin_requests", "admin_review", "admin_list", "admin_home"):
+                            "admin_invitation", "admin_requests", "admin_review", "admin_list", "admin_home",
+                            "wash_status"):
         if all(0 < key < 2**63 for key in match.kwargs.values()) and value == reverse(match.url_name, kwargs=match.kwargs):
             return value
     return welcome_url
@@ -142,6 +144,7 @@ def owner_wash_dashboard(request, pk=None):
         return render(request, template, {
             "wash": wash,
             "has_other_washes": washes.exclude(pk=pk).exists(),
+            **wash_status_context(pk),
         })
 
     choices = list(washes.order_by("name", "pk").values("id", "name"))
@@ -160,10 +163,52 @@ def admin_memberships(user):
     )
 
 
-def owner_target(request, pk, *ids):
+def owner_target(request, pk, *ids, lock=False):
     if not all(0 < key < 2**63 for key in (pk, *ids)):
         raise Http404
-    return get_object_or_404(owned_washes(request.user).only("id", "name"), pk=pk)
+    washes = owned_washes(request.user).only("id", "name")
+    if lock:
+        washes = washes.select_for_update(of=("self",))
+    return get_object_or_404(washes, pk=pk)
+
+
+WASH_STATUSES = {
+    CarWashStatus.Status.QUIET: ("کمتر از نیم ساعت در صف انتظار", "#16865a", "#e9f6ee"),
+    CarWashStatus.Status.MODERATE: ("کمتر از یک ساعت در صف انتظار", "#a16d17", "#fff6e3"),
+    CarWashStatus.Status.BUSY: ("بیش از یک ساعت در صف انتظار", "#c34747", "#fcecec"),
+}
+
+
+def wash_status_context(pk):
+    report = CarWashStatus.current_for(pk)
+    remaining = 0
+    if report:
+        remaining = ceil((report.reported_at + report.validity - timezone.now()).total_seconds() * 1000)
+    if remaining <= 0:
+        report = None
+    return {
+        "report": report,
+        "remaining_ms": max(0, remaining),
+        "appearance": WASH_STATUSES[report.status] if report else ("وضعیت معتبر در دسترس نیست", "#788995", "#f0f3f5"),
+    }
+
+
+@never_cache
+@require_http_methods(["GET", "HEAD", "POST"])
+@login_required(login_url="login")
+def wash_status(request, pk):
+    if request.method == "POST":
+        with transaction.atomic():
+            wash = owner_target(request, pk, lock=True)
+            value = posted_choice(request, "status", WASH_STATUSES)
+            if not value:
+                return HttpResponseBadRequest("وضعیت معتبر نیست.")
+            CarWashStatus.objects.create(wash=wash, reported_by=request.user, status=value)
+        return redirect("wash_status", pk=pk)
+    wash = owner_target(request, pk)
+    return render(request, "accounts/wash_status.html", {
+        "wash": wash, "options": WASH_STATUSES, **wash_status_context(pk),
+    })
 
 
 @never_cache

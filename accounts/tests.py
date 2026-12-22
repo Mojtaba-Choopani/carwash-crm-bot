@@ -23,7 +23,7 @@ from django.utils import timezone
 from .forms import CarWashEditForm, CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
 from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 from .views import invitation_signer, marketer_dashboard, safe_destination
-from .models import WashAdmin, WashAdminRequest
+from .models import CarWashStatus, WashAdmin, WashAdminRequest
 from .views import ADMIN_SALT
 
 
@@ -1108,12 +1108,12 @@ class WashOwnerDashboardTests(TestCase):
         for label in (
             self.wash.name, "سارا حسینی", 'lang="fa" dir="rtl"', "max-width: 480px",
             "وضعیت فعلی کارواش", "زمان انتظار مشتری", "میانگین امتیاز", "تعداد شرکت‌کنندگان",
-            "درخواست‌های ثبت‌نام در انتظار تأیید", "اعلام وضعیت هنوز در دسترس نیست",
+            "درخواست‌های ثبت‌نام در انتظار تأیید", "اعلام نشده", "وضعیت معتبر در دسترس نیست",
             "مدیریت مشتریان", "کد QR کارواش", "در انتظار تأیید", "مدیران کارواش", "دعوت مدیر", "پیام‌ها",
         ):
             self.assertContains(response, label)
-        self.assertContains(response, "هنوز در دسترس نیست", count=9)
-        for route in ("admin_list", "admin_invitation", "admin_requests"):
+        self.assertContains(response, "هنوز در دسترس نیست", count=6)
+        for route in ("admin_list", "admin_invitation", "admin_requests", "wash_status"):
             self.assertContains(response, 'href="{}"'.format(reverse(route, args=[self.wash.pk])))
         self.assertNotContains(response, self.other_wash.name)
         self.assertNotContains(response, "انتخاب کارواش دیگر")
@@ -1424,6 +1424,14 @@ class WashAdminConcurrencyTests(AdminFixtures, TransactionTestCase):
         self.assertEqual(self.race(self.person, self.url, [self.data, self.data]), [302, 302])
         self.assertEqual(WashAdminRequest.objects.count(), 1)
 
+    def test_parallel_status_reports(self):
+        url = reverse("wash_status", args=[self.wash.pk])
+        responses = self.race(self.owner, url, [{"status": "Busy"}, {"status": "Quiet"}])
+        self.assertEqual(responses, [302, 302])
+        reports = list(CarWashStatus.objects.order_by("id"))
+        self.assertCountEqual([row.status for row in reports], ["Quiet", "Busy"])
+        self.assertEqual(CarWashStatus.current_for(self.wash.pk), reports[-1])
+
     def test_parallel_decisions(self):
         item = self.submit()
         url = reverse("admin_review", args=[self.wash.pk, item.pk])
@@ -1431,6 +1439,107 @@ class WashAdminConcurrencyTests(AdminFixtures, TransactionTestCase):
         item.refresh_from_db()
         self.assertEqual(WashAdmin.objects.count(), int(item.status == "Approved"))
         self.assertEqual(item.reviewed_by, self.owner)
+
+
+@override_settings(LOCAL_OTP_PREVIEW=True, APPCARWASH_INVITATION_SIGNING_KEY="isolated-test-key",
+                   PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"})
+class WashStatusTests(AdminFixtures, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.path = reverse("wash_status", args=[self.wash.pk])
+        self.home = reverse("owner_wash_dashboard", args=[self.wash.pk])
+
+    def test_options_history_and_refresh(self):
+        initial = self.owner_client.get(self.path)
+        self.assertContains(initial, "وضعیت اعلام نشده است")
+        self.assertContains(initial, 'aria-pressed="false"', count=3)
+        self.assertIn("no-store", initial["Cache-Control"])
+        for n, (value, label, wait) in enumerate([
+            ("Quiet", "خلوت", "کمتر از نیم ساعت"),
+            ("Moderate", "کمی شلوغ", "کمتر از یک ساعت"),
+            ("Busy", "شلوغ", "بیش از یک ساعت"),
+        ], 1):
+            self.assertRedirects(self.owner_client.post(self.path, {"status": value}), self.path)
+            page = self.owner_client.get(self.path)
+            self.assertContains(page, 'aria-pressed="true"', count=1)
+            self.assertEqual(page.context["report"].status, value)
+            home = self.owner_client.get(self.home)
+            self.assertContains(home, label)
+            self.assertContains(home, wait + " در صف انتظار")
+            self.assertEqual(CarWashStatus.objects.count(), n)
+            self.assertTrue(timezone.is_aware(page.context["report"].reported_at))
+            self.assertEqual(page.context["report"].reported_by, self.owner)
+
+    def test_exact_expiry_and_renewal(self):
+        start = timezone.now() - timedelta(hours=2)
+        for offset, value in [(0, "Quiet"), (45, "Busy"), (50, "Busy")]:
+            last = start + timedelta(minutes=offset)
+            report = CarWashStatus.objects.create(wash=self.wash, reported_by=self.owner,
+                                                   reported_at=last, status=value)
+            with patch("accounts.models.timezone.now", return_value=last):
+                self.assertEqual(CarWashStatus.current_for(self.wash.pk), report)
+        expiry = last + timedelta(hours=1)
+        for delta in (-1_000_000, -1, 0, 1, 60_000_000):
+            with patch("accounts.models.timezone.now", return_value=expiry + timedelta(microseconds=delta)):
+                self.assertEqual(CarWashStatus.current_for(self.wash.pk), report if delta < 0 else None)
+        self.assertContains(self.owner_client.get(self.home), "اعلام نشده")
+        self.assertEqual(CarWashStatus.objects.count(), 3)
+
+    def test_same_value_renews_and_timestamp_ties_use_id(self):
+        for _ in range(2):
+            self.assertEqual(self.owner_client.post(self.path, {"status": "Quiet"}).status_code, 302)
+        first, second = CarWashStatus.objects.order_by("id")
+        self.assertGreaterEqual(second.reported_at, first.reported_at)
+        latest = CarWashStatus.objects.create(wash=self.wash, reported_by=self.owner,
+                                               status="Busy", reported_at=second.reported_at)
+        self.assertEqual(CarWashStatus.current_for(self.wash.pk), latest)
+
+    def test_owner_isolation_and_roles(self):
+        self.approve()
+        SuperAdmin.objects.create(user=self.person)
+        for client in (self.person_client, self.signed(self.other)):
+            self.assertEqual(client.get(self.path).status_code, 404)
+            self.assertEqual(client.post(self.path, {"status": "Busy"}).status_code, 404)
+        self.assertRedirects(self.client.get(self.path), "/?next=" + self.path, fetch_redirect_response=False)
+        self.assertEqual(safe_destination(self.path), self.path)
+        self.assertEqual(safe_destination(self.path + "?next=/"), reverse("welcome"))
+        for pk in (0, 2**63, self.second.pk):
+            url = reverse("wash_status", args=[pk])
+            self.assertEqual(self.owner_client.post(url, {"status": "Busy"}).status_code, 404)
+        self.assertFalse(CarWashStatus.objects.exists())
+        other = self.make_wash(self.owner, "کارواش دیگر")
+        self.owner_client.post(self.path, {"status": "Busy"})
+        self.assertIsNone(CarWashStatus.current_for(other.pk))
+        self.owner_client.post(reverse("wash_status", args=[other.pk]), {"status": "Quiet"})
+        self.assertEqual(CarWashStatus.current_for(self.wash.pk).status, "Busy")
+        self.assertEqual(CarWashStatus.current_for(other.pk).status, "Quiet")
+        User.objects.filter(pk=self.owner.pk).update(is_active=False)
+        self.assertEqual(self.owner_client.post(self.path, {"status": "Busy"}).status_code, 302)
+        self.assertEqual(CarWashStatus.objects.count(), 2)
+
+    def test_csrf_methods_and_invalid_payloads(self):
+        self.assertEqual(self.signed(self.owner, True).post(self.path, {"status": "Busy"}).status_code, 403)
+        self.assertEqual(self.owner_client.put(self.path).status_code, 405)
+        self.assertEqual(self.owner_client.head(self.path).status_code, 200)
+        for data in ({}, {"status": "Unreported"}, {"status": ["Quiet", "Busy"]},
+                     {"status": "Quiet", "wash_id": self.second.pk},
+                     {"status": "Busy", "reported_by": self.other.pk},
+                     {"status": "Busy", "reported_at": "2000-01-01"}):
+            self.assertEqual(self.owner_client.post(self.path, data).status_code, 400)
+        self.assertFalse(CarWashStatus.objects.exists())
+
+    def test_database_rejects_invalid_and_modified_reports(self):
+        rows = CarWashStatus.objects.filter(wash=self.wash)
+        rows.create(wash=self.wash, reported_by=self.owner, status="Busy")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            rows.create(wash=self.wash, reported_by=self.owner, status="Invalid")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            rows.create(wash=self.wash, reported_by=self.person, status="Quiet")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            rows.update(status="Quiet")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            rows.delete()
+        self.assertEqual(rows.get().status, "Busy")
 
 
 class IdentityTests(SimpleTestCase):
@@ -1452,8 +1561,9 @@ class IdentityTests(SimpleTestCase):
         self.assertEqual(
             {field.name for field in User._meta.get_fields() if not field.concrete},
             {"marketerrequest", "superadmin", "marketer", "carwashenrollmentrequest",
-             "admin_applications", "admin_reviews", "washadmin"},
+             "admin_applications", "admin_reviews", "washadmin", "carwashstatus"},
         )
+        self.assertIs(User._meta.get_field("carwashstatus").field, CarWashStatus._meta.get_field("reported_by"))
         for role in (SuperAdmin, Marketer):
             self.assertTrue(role._meta.pk.one_to_one)
             self.assertIs(role._meta.pk.related_model, User)

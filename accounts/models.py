@@ -164,6 +164,37 @@ class CarWash(models.Model):
         ]
 
 
+class CarWashStatus(models.Model):
+    class Status(models.TextChoices):
+        QUIET = "Quiet", "خلوت"
+        MODERATE = "Moderate", "کمی شلوغ"
+        BUSY = "Busy", "شلوغ"
+
+    validity = timedelta(hours=1)
+    id = models.BigAutoField(primary_key=True)
+    wash = models.ForeignKey(CarWash, on_delete=models.PROTECT, db_index=False)
+    reported_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    status = models.CharField(max_length=8, choices=Status.choices)
+    reported_at = models.DateTimeField(default=timezone.now, editable=False)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(status__in=["Quiet", "Moderate", "Busy"]),
+                                   name="wash_status_valid"),
+        ]
+        indexes = [
+            models.Index(fields=["wash", "-reported_at", "-id"], name="wash_status_latest"),
+        ]
+
+    @classmethod
+    def current_for(cls, wash_id):
+        # The primary key breaks timestamp ties between serialized reports.
+        report = cls.objects.filter(wash_id=wash_id).order_by("-reported_at", "-id").first()
+        if report and report.reported_at <= timezone.now() < report.reported_at + cls.validity:
+            return report
+        return None
+
+
 class WashAdminRequest(models.Model):
     class Status(models.TextChoices):
         PENDING = "Pending", "در انتظار بررسی"

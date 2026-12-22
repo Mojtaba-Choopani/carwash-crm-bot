@@ -7,6 +7,7 @@ urlpatterns = [
     path("welcome/", views.welcome, name="welcome"),
     path("owner/washes/", views.owner_wash_dashboard, name="owner_washes"),
     path("owner/washes/<int:pk>/", views.owner_wash_dashboard, name="owner_wash_dashboard"),
+    path("owner/washes/<int:pk>/status/", views.wash_status, name="wash_status"),
     path("owner/washes/<int:pk>/admins/invite/", views.admin_invitation, name="admin_invitation"),
     path("invite/admin/<str:token>/", views.admin_application, name="admin_application"),
     path("owner/washes/<int:pk>/admins/", views.admin_list, name="admin_list"),
