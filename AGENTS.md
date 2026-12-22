@@ -4,7 +4,7 @@ Own Phase 1 end to end. Work as one engineer. From Section 9 onward, implement o
 
 ## Recover before acting
 
-Read the relevant parts of STATE.md and inspect the working tree, index, relevant diffs and untracked files. Reconcile stale records with actual files. Resume the earliest unfinished step without repeating setup. If approval history is missing, assume no outstanding permission. Never infer approval or acceptance from silence, examples or missing records.
+Read relevant STATE.md entries and inspect existing changes, the index, untracked files and execution progress. Reconcile stale records with actual state. Verify applied migrations and effective grants before repeating database operations. Preserve completed work and valid evidence. Resume from the last verified point without restarting setup or implementation. If approval history is missing, assume no outstanding permission. Never infer approval or acceptance from silence, examples or missing records.
 
 ## Four-step development workflow
 
@@ -18,7 +18,9 @@ One explicit implementation approval covers all necessary work within the approv
 
 * Implement the source and template changes. Generate and inspect migrations, review SQL and migration plans, verify database targets and roles, apply approved local schema changes and grant only the minimum required PostgreSQL privileges.
 * Preserve existing development data. Prepare necessary local acceptance data through real application workflows with designated synthetic identities. Run all automated database tests on isolated PostgreSQL test databases.
-* Run Django checks, migration consistency checks, the complete PostgreSQL regression suite and automated functional, security and concurrency tests. Use Playwright for visual and responsive checks at widths of 360, 390, 430, 768 and 1920 pixels.
+* Run Django and migration consistency checks. Target changed logic during development. At completion, run the entire project backend suite from scratch against isolated PostgreSQL once, including all previous and new business logic, security, database integrity and concurrency tests. Repeat only if subsequent changes invalidate the results. Never weaken regression coverage to reduce cost.
+* Reuse Playwright setup and authentication helpers. Test essential success, failure and authorization paths in the current section and directly affected components only. Skip unrelated accepted workflows and duplicate backend cases unless browser-specific behavior requires verification.
+* For new pages and changed UI components only, assert DOM overflow, visibility, alignment, RTL, sizing and computed styles at 360, 390, 430, 768 and 1920 px. Capture and inspect one representative 390 px and one 1920 px screenshot per new or materially changed page. Add screenshots only for defects or meaningful visual uncertainty. Avoid exhaustive galleries and per-state viewport captures. The owner makes the final subjective visual assessment.
 * Inspect the diff and use appcarwash-check for security and acceptance review. Correct in-scope defects and rerun affected checks. Start the local preview using existing secure configuration and prepare the manual acceptance accounts and scenarios.
 * Leave STATE.md acceptance recording and all staging, commits and pushes for Step 4.
 
@@ -44,7 +46,8 @@ Keep unresolved work open. Completion requires traced requirements, verified che
 * Enforce server-side authorization, CSRF protection, data integrity, concurrency safety and least privilege. Never introduce fake business logic, authentication bypasses or hardcoded OTPs. Keep test doubles strictly within tests.
 * Never expose credentials, signing keys or invitation tokens. Never dump environment variables or inspect secret files. Never send real messages by default. Never modify production, perform destructive database operations or make unrelated privilege changes.
 * Preserve unrelated working-tree, index and untracked changes, including STATE.md. Never use git add ., git add -A, force push, destructive reset, clean, stash or rebase. Do not amend commits or switch branches.
-* Resolve routine recoverable errors autonomously within scope. Stop and consult the owner for material ambiguity, unexpected destructive operations, scope expansion, unresolved failures, permission escalation or Git conflicts. Never bypass safeguards or silently expand scope.
+* Resolve routine errors within scope. Allow at most two autonomous correction attempts per defect across Steps 2–3, retesting only affected functionality during correction. If it persists, stop retrying, report the root cause (or uncertainty), attempted fixes and recommended action. Continue independent authorized checks where possible.
+* Stop affected work and consult the owner for material ambiguity, unexpected destructive operations, scope expansion, unresolved failures, permission escalation or Git conflicts. Never bypass safeguards or silently expand scope.
 
 ## Technical decisions and startup
 
@@ -64,5 +67,6 @@ Keep unresolved work open. Completion requires traced requirements, verified che
 ## Communication and efficiency
 
 * Explain results briefly in Persian. Write engineering records, execution prompts, shell and PowerShell commands, and code comments in English.
-* Minimize token use without reducing correctness, security or coverage. Read only relevant files and sections. Avoid repeated context, redundant checks, extra agents, full file dumps, long logs and complete diff output unless needed for a decision.
-* Report actual PASS, FAIL, BLOCKED and WAIVED outcomes with evidence and exact failure details. Mark unrun checks as NOT RUN. Record waivers only when explicitly granted. Do not introduce additional user-facing phases or approval gates.
+* Reuse approved analysis and verified findings. Do not repeat Step 1 during implementation. Search relevant sections and dependencies with bounded output. Summarize successful checks and inspect detailed logs only for relevant failures. Avoid repeated scans, unnecessary full reads, duplicate calls, extra agents, speculation and redundant commentary. Generate temporary reports or documentation only when the approved workflow requires them. Preserve all security and correctness checks.
+* Limit successful completion reports to 15 lines covering changed files, test counts, migration status, browser results, blockers and next action. Give details only for failures, material risks or owner decisions. Omit successful command logs and full diffs unless explicitly requested.
+* Report PASS, FAIL, BLOCKED, NOT RUN or explicitly granted WAIVED outcomes accurately. Never conceal failures or pass untested cases. Do not introduce additional user-facing phases or approval gates.
