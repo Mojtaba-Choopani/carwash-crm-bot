@@ -1,0 +1,45 @@
+{% extends "accounts/wash_owner_dashboard.html" %}
+{% block title %}دعوت مدیر{% endblock %}
+{% block content %}
+<nav aria-label="ناوبری">
+  <a href="{% url 'owner_wash_dashboard' wash.id %}">بازگشت به داشبورد</a>
+</nav>
+<header class="banner">
+  <h1>دعوت مدیر</h1>
+  <p>{{ wash.name }}</p>
+</header>
+<section class="panel">
+  {% if link %}
+    <label for="invite">لینک دعوت مدیر این کارواش</label>
+    <textarea id="invite" dir="ltr" readonly rows="3">{{ link }}</textarea>
+    <button id="copy" type="button">کپی لینک</button>
+    <button class="secondary" id="share" type="button" hidden>اشتراک‌گذاری لینک</button>
+    <p role="status" id="result" aria-live="polite"></p>
+    <script>
+      const field = document.getElementById("invite");
+      const result = document.getElementById("result");
+      const share = document.getElementById("share");
+      async function copyLink() {
+        try {
+          await navigator.clipboard.writeText(field.value);
+          result.textContent = "لینک کپی شد.";
+        } catch {
+          field.focus();
+          field.select();
+          result.textContent = "لینک انتخاب شد. آن را کپی کنید.";
+        }
+      }
+      document.getElementById("copy").onclick = copyLink;
+      if (navigator.share) {
+        share.hidden = false;
+        share.onclick = async () => {
+          try { await navigator.share({url: field.value}); }
+          catch (error) { if (error.name !== "AbortError") await copyLink(); }
+        };
+      }
+    </script>
+  {% else %}
+    <p role="alert">ساخت لینک دعوت در حال حاضر امکان‌پذیر نیست.</p>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,25 @@
+{% extends "accounts/wash_owner_dashboard.html" %}
+{% block title %}پیام‌ها و درخواست‌ها{% endblock %}
+{% block content %}
+<nav aria-label="ناوبری">
+  <a href="{% url 'owner_wash_dashboard' wash.id %}">بازگشت به داشبورد</a>
+</nav>
+<header class="banner">
+  <h1>پیام‌ها و درخواست‌ها</h1>
+  <p>{{ wash.name }}</p>
+</header>
+<h2>عضویت ادمین در انتظار بررسی</h2>
+{% for item in pending %}
+  <section class="panel">
+    <a href="{% url 'admin_review' wash.id item.pk %}">{{ item.full_name }}</a>
+    <bdi dir="ltr">{{ item.submitted_at|date:"Y/m/d H:i" }}</bdi>
+  </section>
+{% empty %}<p class="panel">درخواستی در انتظار بررسی نیست.</p>{% endfor %}
+<h2>سوابق بررسی</h2>
+{% for item in history %}
+  <section class="panel">
+    <a href="{% url 'admin_review' wash.id item.pk %}">{{ item.full_name }} · {{ item.get_status_display }}</a>
+    <bdi dir="ltr">{{ item.reviewed_at|date:"Y/m/d H:i" }}</bdi>
+  </section>
+{% empty %}<p class="panel">هنوز درخواستی بررسی نشده است.</p>{% endfor %}
+{% endblock %}

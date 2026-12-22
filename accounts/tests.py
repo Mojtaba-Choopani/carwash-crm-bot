@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from datetime import timedelta
 from decimal import Decimal
 from io import StringIO
@@ -12,7 +14,7 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import IntegrityError, connection, models, transaction
-from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
+from django.test import Client, RequestFactory, SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.test.runner import DiscoverRunner
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -21,6 +23,8 @@ from django.utils import timezone
 from .forms import CarWashEditForm, CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
 from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 from .views import invitation_signer, marketer_dashboard, safe_destination
+from .models import WashAdmin, WashAdminRequest
+from .views import ADMIN_SALT
 
 
 class PostgreSQLRunner(DiscoverRunner):
@@ -1108,7 +1112,9 @@ class WashOwnerDashboardTests(TestCase):
             "مدیریت مشتریان", "کد QR کارواش", "در انتظار تأیید", "مدیران کارواش", "دعوت مدیر", "پیام‌ها",
         ):
             self.assertContains(response, label)
-        self.assertContains(response, "هنوز در دسترس نیست", count=12)
+        self.assertContains(response, "هنوز در دسترس نیست", count=9)
+        for route in ("admin_list", "admin_invitation", "admin_requests"):
+            self.assertContains(response, 'href="{}"'.format(reverse(route, args=[self.wash.pk])))
         self.assertNotContains(response, self.other_wash.name)
         self.assertNotContains(response, "انتخاب کارواش دیگر")
         self.assertEqual(self.client.post(dashboard).status_code, 405)
@@ -1170,6 +1176,263 @@ class WashOwnerDashboardTests(TestCase):
         self.assertRedirects(response, dashboard)
 
 
+class AdminInvitationTests(SimpleTestCase):
+    @override_settings(APPCARWASH_INVITATION_SIGNING_KEY="isolated-test-key")
+    def test_domain_separation_and_safe_return(self):
+        token = invitation_signer(salt=ADMIN_SALT).sign("7")
+        path = reverse("admin_application", args=[token])
+        self.assertEqual(safe_destination(path), path)
+        for bad in (path + "?next=/", "//example.org" + path, path.replace("7.", "8."),
+                    reverse("admin_application", args=[invitation_signer().sign("7")]),
+                    reverse("wash_invitation", args=[token])):
+            self.assertEqual(safe_destination(bad), reverse("welcome"))
+
+    @override_settings(APPCARWASH_INVITATION_SIGNING_KEY="")
+    def test_missing_key(self):
+        self.assertEqual(self.client.get("/invite/admin/invalid/").status_code, 404)
+
+    def test_relationships(self):
+        self.assertTrue(WashAdmin._meta.get_field("application").one_to_one)
+        for model, fields in ((WashAdmin, ("wash", "user", "application")),
+                              (WashAdminRequest, ("wash", "applicant", "reviewed_by"))):
+            for name in fields:
+                self.assertIs(model._meta.get_field(name).remote_field.on_delete, models.PROTECT)
+
+
+class AdminFixtures:
+    def setUp(self):
+        super().setUp()
+        self.owner = User.objects.create(mobile="09120000000")
+        self.other = User.objects.create(mobile="09130000000")
+        self.person = User.objects.create(mobile="09140000000")
+        self.inviter = Marketer.objects.create(user=self.other)
+        self.wash = self.make_wash(self.owner, "کارواش آبی")
+        self.second = self.make_wash(self.other, "کارواش سبز")
+        self.owner_client = self.signed(self.owner)
+        self.person_client = self.signed(self.person)
+        self.url = self.invite(self.wash)
+        self.data = {"full_name": "  سارا حسینی  ", "mobile": "۰۹۱۴۰۰۰۰۰۰۰"}
+
+    def make_wash(self, owner, name):
+        registration = CarWashEnrollmentRequest.objects.create(
+            applicant=owner, inviter=self.inviter, first_name="نام", last_name="مالک",
+            mobile=owner.mobile, wash_name=name, address="تهران", latitude=35, longitude=51,
+            status="Approved", reviewed_at=timezone.now(),
+        )
+        return CarWash.objects.create(
+            enrollment=registration, name=name, manager_first_name="نام", manager_last_name="مالک",
+            manager_mobile=owner.mobile, address="تهران", latitude=35, longitude=51,
+        )
+
+    def signed(self, user, strict=False):
+        client = Client(enforce_csrf_checks=strict)
+        client.force_login(user)
+        session = client.session
+        session["preview_mobile"] = user.mobile
+        session.save()
+        return client
+
+    def invite(self, wash):
+        return reverse("admin_application", args=[invitation_signer(salt=ADMIN_SALT).sign(str(wash.pk))])
+
+    def submit(self):
+        self.assertEqual(self.person_client.post(self.url, self.data).status_code, 302)
+        return WashAdminRequest.objects.get(wash=self.wash, status="Pending")
+
+    def review(self, item, decision="approve"):
+        url = reverse("admin_review", args=[item.wash_id, item.pk])
+        return self.owner_client.post(url, {"decision": decision})
+
+    def approve(self):
+        item = self.submit()
+        self.assertEqual(self.review(item).status_code, 302)
+        return WashAdmin.objects.get(application=item)
+
+
+@override_settings(LOCAL_OTP_PREVIEW=True, APPCARWASH_INVITATION_SIGNING_KEY="isolated-test-key",
+                   PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"})
+class WashAdminTests(AdminFixtures, TestCase):
+    def test_stable_link_and_reuse(self):
+        path = reverse("admin_invitation", args=[self.wash.pk])
+        for _ in range(2):
+            page = self.owner_client.get(path)
+            self.assertContains(page, self.url)
+            self.assertIn("no-store", page.headers["Cache-Control"])
+        self.assertNotEqual(self.url, self.invite(self.second))
+        for client in (self.person_client, self.signed(self.other)):
+            self.assertContains(client.get(self.url), self.wash.name)
+        self.assertEqual(self.client.get(self.url[:-2] + "xx/").status_code, 404)
+
+    def test_otp_destination(self):
+        self.assertRedirects(self.client.get(self.url), "/?next=" + self.url)
+        with patch("accounts.models.secrets.randbelow", return_value=1234):
+            page = self.client.post("/", {"mobile": self.person.mobile})
+        response = self.client.post("/", {"stage": "verify", "code": "01234", "number": page.context["number"]})
+        self.assertRedirects(response, self.url)
+
+    def test_validation_and_identity(self):
+        for values in ({"full_name": " "}, {"mobile": self.owner.mobile}, {"mobile": ""},
+                       {"full_name": "آ" * 301}):
+            response = self.person_client.post(self.url, {**self.data, **values})
+            self.assertContains(response, 'role="alert"')
+        for values in ({"wash": self.second.pk}, {"status": "Approved"}, {"mobile": ["a", "b"]}):
+            self.assertEqual(self.person_client.post(self.url, {**self.data, **values}).status_code, 400)
+        self.assertFalse(WashAdminRequest.objects.exists())
+
+    def test_owner_and_inactive_owner(self):
+        self.assertEqual(self.owner_client.post(self.url, self.data).status_code, 403)
+        User.objects.filter(pk=self.owner.pk).update(is_active=False)
+        self.assertEqual(self.person_client.post(self.url, self.data).status_code, 404)
+        self.assertFalse(WashAdminRequest.objects.exists())
+
+    def test_pending_is_per_wash_and_does_not_expire(self):
+        with patch("accounts.models.timezone.now", return_value=timezone.now() - timedelta(days=400)):
+            # Keep the session timestamp independent from this historical fixture.
+            WashAdminRequest.objects.create(wash=self.wash, applicant=self.person,
+                                            full_name="نام قبلی", mobile=self.person.mobile)
+        item = self.submit()
+        self.assertEqual(item.full_name, "نام قبلی")
+        self.assertContains(self.person_client.get(self.url), "مهلت انقضا ندارد")
+        self.person_client.post(self.invite(self.second), self.data)
+        self.assertEqual(WashAdminRequest.objects.count(), 2)
+
+    def test_review_history_and_reapply(self):
+        item = self.submit()
+        self.assertEqual((item.full_name, item.mobile), ("سارا حسینی", self.person.mobile))
+        self.assertContains(self.owner_client.get(reverse("admin_requests", args=[self.wash.pk])), item.full_name)
+        self.assertEqual(self.review(item, "reject").status_code, 302)
+        self.assertEqual(self.review(item).status_code, 409)
+        self.assertFalse(WashAdmin.objects.exists())
+        self.assertNotEqual(self.submit().pk, item.pk)
+        item.refresh_from_db()
+        self.assertEqual((item.status, item.reviewed_by), ("Rejected", self.owner))
+        self.assertIsNotNone(item.reviewed_at)
+
+    def test_rollback_and_inactive_applicant(self):
+        item = self.submit()
+        with patch.object(WashAdmin.objects, "create", side_effect=IntegrityError):
+            self.assertEqual(self.review(item).status_code, 409)
+        User.objects.filter(pk=self.person.pk).update(is_active=False)
+        self.assertEqual(self.review(item).status_code, 409)
+        item.refresh_from_db()
+        self.assertEqual(item.status, "Pending")
+        self.assertIsNone(item.reviewed_by_id)
+        self.assertFalse(WashAdmin.objects.exists())
+
+    def test_scope_and_csrf(self):
+        item = self.submit()
+        review = reverse("admin_review", args=[self.wash.pk, item.pk])
+        for route in ("admin_list", "admin_requests", "admin_invitation", "admin_review"):
+            url = review if route == "admin_review" else reverse(route, args=[self.wash.pk])
+            self.assertEqual(self.person_client.get(url).status_code, 404)
+            self.assertEqual(self.client.get(url).status_code, 302)
+        foreign = reverse("admin_review", args=[self.second.pk, item.pk])
+        self.assertEqual(self.signed(self.other).post(foreign, {"decision": "approve"}).status_code, 404)
+        self.assertEqual(self.signed(self.owner, True).post(review, {"decision": "approve"}).status_code, 403)
+        self.assertEqual(self.signed(self.person, True).post(self.url, self.data).status_code, 403)
+        self.assertEqual(self.review(item, "invalid").status_code, 400)
+        self.assertEqual(self.owner_client.put(review).status_code, 405)
+        self.assertContains(self.owner_client.get(review), "بلی")
+        self.assertFalse(WashAdmin.objects.exists())
+
+    def test_access_and_explicit_status(self):
+        listing = reverse("admin_list", args=[self.wash.pk])
+        self.assertContains(self.owner_client.get(listing), "هنوز مدیری")
+        member = self.approve()
+        self.assertContains(self.owner_client.get(listing), member.application.full_name)
+        self.assertTrue(member.is_active)
+        self.assertEqual(self.review(member.application, "reject").status_code, 409)
+        status = reverse("admin_status", args=[self.wash.pk, member.pk])
+        home = reverse("admin_home", args=[self.wash.pk])
+        self.assertEqual(self.owner_client.get(status).status_code, 405)
+        self.assertEqual(self.signed(self.owner, True).post(status, {"state": "deactivate"}).status_code, 403)
+        self.assertEqual(self.person_client.post(status, {"state": "deactivate"}).status_code, 404)
+        self.assertEqual(self.owner_client.post(status, {"state": "toggle"}).status_code, 400)
+        self.assertRedirects(self.person_client.get(reverse("admin_dashboard")), home)
+        for label in ("خانه", "حساب من", "میانگین امتیاز", "تعداد شرکت‌کنندگان", "درخواست مشتری"):
+            self.assertContains(self.person_client.get(home), label)
+        self.assertEqual(self.person_client.get(reverse("owner_washes")).status_code, 403)
+        self.person_client.post(self.url, self.data)
+        for _ in range(2):
+            self.assertRedirects(self.owner_client.post(status, {"state": "deactivate"}), listing)
+        self.assertEqual(self.person_client.get(home).status_code, 404)
+        self.assertEqual(self.person_client.get(reverse("admin_dashboard")).status_code, 403)
+        self.person_client.post(self.url, self.data)
+        self.assertEqual(WashAdminRequest.objects.count(), 1)
+        self.assertEqual(self.owner_client.get(listing).context["inactive"], 1)
+        self.owner_client.post(status, {"state": "activate"})
+        self.assertEqual(self.person_client.get(home).status_code, 200)
+
+    def test_multiple_memberships_and_roles(self):
+        member = self.approve()
+        Marketer.objects.create(user=self.person)
+        self.person_client.post(self.invite(self.second), self.data)
+        other = self.signed(self.other)
+        item = WashAdminRequest.objects.get(wash=self.second)
+        other.post(reverse("admin_review", args=[self.second.pk, item.pk]), {"decision": "approve"})
+        page = self.person_client.get(reverse("admin_dashboard"))
+        for wash in (self.wash, self.second):
+            self.assertContains(page, wash.name)
+        bad = reverse("admin_status", args=[self.second.pk, member.pk])
+        self.assertEqual(other.post(bad, {"state": "deactivate"}).status_code, 404)
+        self.owner_client.post(reverse("admin_status", args=[self.wash.pk, member.pk]), {"state": "deactivate"})
+        self.assertRedirects(self.person_client.get(reverse("admin_dashboard")),
+                             reverse("admin_home", args=[self.second.pk]))
+        self.assertEqual(self.person_client.get(reverse("marketer_dashboard")).status_code, 200)
+
+    def test_database_constraints(self):
+        item = self.submit()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            WashAdminRequest.objects.create(wash=self.wash, applicant=self.person,
+                                            full_name="تکراری", mobile=self.person.mobile)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            WashAdminRequest.objects.filter(pk=item.pk).update(status="Approved")
+        self.review(item)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            WashAdminRequest.objects.filter(pk=item.pk).update(status="Rejected")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            WashAdmin.objects.create(wash=self.wash, user=self.person, application=item)
+
+
+@override_settings(LOCAL_OTP_PREVIEW=True, APPCARWASH_INVITATION_SIGNING_KEY="isolated-test-key",
+                   PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"})
+class WashAdminConcurrencyTests(AdminFixtures, TransactionTestCase):
+    def race(self, user, url, payloads):
+        clients = [self.signed(user) for _ in payloads]
+        start = Barrier(len(clients), timeout=15)
+
+        def worker(client, data):
+            try:
+                synchronized = [False]
+                # Wait at the actual row lock, after session authentication.
+                def synchronize(execute, sql, params, many, context):
+                    if "FOR UPDATE" in sql and not start.broken and not synchronized[0]:
+                        synchronized[0] = True
+                        start.wait()
+                    return execute(sql, params, many, context)
+
+                with connection.execute_wrapper(synchronize):
+                    return client.post(url, data).status_code
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=len(clients)) as pool:
+            results = [pool.submit(worker, client, data) for client, data in zip(clients, payloads)]
+            return sorted(result.result(timeout=30) for result in results)
+
+    def test_parallel_submissions(self):
+        self.assertEqual(self.race(self.person, self.url, [self.data, self.data]), [302, 302])
+        self.assertEqual(WashAdminRequest.objects.count(), 1)
+
+    def test_parallel_decisions(self):
+        item = self.submit()
+        url = reverse("admin_review", args=[self.wash.pk, item.pk])
+        self.assertEqual(self.race(self.owner, url, [{"decision": "approve"}, {"decision": "reject"}]), [302, 409])
+        item.refresh_from_db()
+        self.assertEqual(WashAdmin.objects.count(), int(item.status == "Approved"))
+        self.assertEqual(item.reviewed_by, self.owner)
+
+
 class IdentityTests(SimpleTestCase):
     def test_mobile_identity(self):
         self.assertIs(get_user_model(), User)
@@ -1188,7 +1451,8 @@ class IdentityTests(SimpleTestCase):
         self.assertIs(relation.field.remote_field.on_delete, models.PROTECT)
         self.assertEqual(
             {field.name for field in User._meta.get_fields() if not field.concrete},
-            {"marketerrequest", "superadmin", "marketer", "carwashenrollmentrequest"},
+            {"marketerrequest", "superadmin", "marketer", "carwashenrollmentrequest",
+             "admin_applications", "admin_reviews", "washadmin"},
         )
         for role in (SuperAdmin, Marketer):
             self.assertTrue(role._meta.pk.one_to_one)

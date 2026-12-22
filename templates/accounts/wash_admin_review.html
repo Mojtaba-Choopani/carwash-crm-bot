@@ -1,0 +1,33 @@
+{% extends "accounts/wash_owner_dashboard.html" %}
+{% block title %}درخواست همکاری ادمین{% endblock %}
+{% block content %}
+<nav aria-label="ناوبری">
+  <a href="{% url 'admin_requests' wash.id %}">بازگشت به پیام‌ها</a>
+</nav>
+<header class="banner">
+  <h1>درخواست همکاری ادمین</h1>
+  <p>{{ wash.name }}</p>
+</header>
+<section class="panel">
+  <p>متقاضی: <strong>{{ item.full_name }}</strong></p>
+  <p>شماره همراه: <bdi dir="ltr">{{ item.mobile }}</bdi></p>
+  <p>زمان ثبت: <bdi dir="ltr">{{ item.submitted_at|date:"Y/m/d H:i" }}</bdi></p>
+  {% if item.status == "Pending" %}
+    <h2>آیا درخواست همکاری این متقاضی مورد تأیید است؟</h2>
+    <p>درخواست تا زمان تأیید یا رد در وضعیت انتظار باقی می‌ماند و متقاضی امکان ثبت درخواست تکراری ندارد.</p>
+    <form class="actions" method="post">
+      {% csrf_token %}
+      <button name="decision" value="approve">بلی</button>
+      <button class="negative" name="decision" value="reject">خیر</button>
+    </form>
+  {% else %}
+    {% if item.status == "Approved" %}
+      <p role="status" style="color: #126b46; background: #e7f4ec;">ادمین تأیید شد. دسترسی او به درخواست‌های مشتریان و خلاصهٔ نظرسنجی همین کارواش محدود است.</p>
+    {% else %}
+      <p role="status" style="color: #a52f36; background: #fceeee;">درخواست همکاری ادمین رد شد.</p>
+    {% endif %}
+    <p>زمان بررسی: <bdi dir="ltr">{{ item.reviewed_at|date:"Y/m/d H:i" }}</bdi></p>
+    <a href="{% url 'admin_list' wash.id %}">لیست مدیران</a>
+  {% endif %}
+</section>
+{% endblock %}

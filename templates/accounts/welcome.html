@@ -55,6 +55,9 @@
       <h1>به اپ‌کار خوش آمدید</h1>
       <p>مدیریت مشتریان کارواش</p>
     </header>
+    {% if wash_admin %}
+      <a class="entry" href="{% url 'admin_dashboard' %}">درخواست‌های مشتریان کارواش</a>
+    {% endif %}
     {% if wash_owner %}
       <h2>مدیریت کارواش</h2>
       <a class="entry" href="{% url 'owner_washes' %}">داشبورد مالک کارواش</a>
@@ -76,7 +79,7 @@
     </a>
     {% endif %}
     <p class="hint">برای ثبت‌نام مشتری، کد QR کارواش را با دوربین گوشی اسکن کنید. مدیران از طریق لینک دعوت وارد می‌شوند.</p>
-    <footer>
+    <footer id="account">
       {% if confirm %}
         <p>آیا می‌خواهید از حساب خارج شوید؟</p>
         <a href="{% url 'welcome' %}">انصراف</a>

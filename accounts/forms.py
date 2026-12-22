@@ -5,6 +5,25 @@ from django import forms
 from .validators import DIGITS, normalize_mobile
 
 
+class WashAdminApplicationForm(forms.Form):
+    full_name = forms.CharField(
+        label="نام و نام خانوادگی", max_length=300,
+        widget=forms.TextInput(attrs={"autocomplete": "name"}),
+        error_messages={"required": "نام و نام خانوادگی را وارد کنید.",
+                        "max_length": "نام و نام خانوادگی حداکثر ۳۰۰ نویسه است."},
+    )
+    mobile = forms.CharField(
+        label="شماره همراه", strip=False,
+        widget=forms.TextInput(attrs={"readonly": True, "dir": "ltr", "type": "tel"}),
+        error_messages={"required": "شماره همراه الزامی است."},
+    )
+
+    def clean_mobile(self):
+        if normalize_mobile(self.cleaned_data["mobile"]) != self.initial["mobile"]:
+            raise forms.ValidationError("شماره همراه باید با حساب شما یکسان باشد.")
+        return self.initial["mobile"]
+
+
 class LoginForm(forms.Form):
     mobile = forms.CharField(
         label="شماره همراه",

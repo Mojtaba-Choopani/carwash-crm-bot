@@ -164,6 +164,55 @@ class CarWash(models.Model):
         ]
 
 
+class WashAdminRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "Pending", "در انتظار بررسی"
+        APPROVED = "Approved", "تأیید شده"
+        REJECTED = "Rejected", "رد شده"
+
+    id = models.BigAutoField(primary_key=True)
+    wash = models.ForeignKey(CarWash, on_delete=models.PROTECT)
+    applicant = models.ForeignKey(User, on_delete=models.PROTECT, related_name="admin_applications")
+    full_name = models.CharField(max_length=300)
+    mobile = models.CharField(max_length=11)
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.PENDING)
+    submitted_at = models.DateTimeField(auto_now_add=True)
+    reviewed_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name="admin_reviews", null=True)
+    reviewed_at = models.DateTimeField(null=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["wash", "status", "-submitted_at"], name="admin_wash_inbox")]
+        constraints = [
+            models.UniqueConstraint(fields=["wash", "applicant"], condition=models.Q(status="Pending"),
+                                    name="one_pending_admin_request_per_wash_user"),
+            models.CheckConstraint(condition=models.Q(mobile__regex=r"^09[0-9]{9}$", full_name__regex=r"\S"),
+                                   name="admin_request_identity"),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status="Pending", reviewed_at__isnull=True, reviewed_by__isnull=True)
+                    | (models.Q(status__in=["Approved", "Rejected"], reviewed_at__isnull=False,
+                                reviewed_by__isnull=False, reviewed_at__gte=models.F("submitted_at"))
+                       & ~models.Q(reviewed_by=models.F("applicant")))
+                ), name="admin_request_decision",
+            ),
+        ]
+
+
+class WashAdmin(models.Model):
+    id = models.BigAutoField(primary_key=True)
+    wash = models.ForeignKey(CarWash, on_delete=models.PROTECT)
+    user = models.ForeignKey(User, on_delete=models.PROTECT)
+    application = models.OneToOneField(WashAdminRequest, on_delete=models.PROTECT)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["wash", "user"], name="unique_wash_admin_membership"),
+        ]
+        indexes = [models.Index(fields=["user", "is_active"], name="admin_user_access")]
+
+
 class MobileOTP(models.Model):
     mobile = models.CharField(max_length=11, primary_key=True)
     challenge = models.CharField(max_length=32)

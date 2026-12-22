@@ -1,0 +1,32 @@
+{% extends "accounts/wash_owner_dashboard.html" %}
+{% block title %}درخواست‌های مشتریان{% endblock %}
+{% block content %}
+<nav aria-label="ناوبری">
+  <a href="{% url 'admin_dashboard' %}">خانه</a><a href="{% url 'welcome' %}#account">حساب من</a>
+  {% if multiple %}<a href="{% url 'admin_dashboard' %}">انتخاب کارواش دیگر</a>{% endif %}
+</nav>
+<header class="banner">
+  <h1>درخواست‌های مشتریان</h1>
+  <p>{{ name }}</p>
+</header>
+{% if choices %}
+  <section class="panel">
+    <h2>انتخاب کارواش</h2>
+    {% for entry in choices %}
+      <a href="{% url 'admin_home' entry.wash_id %}">{{ entry.wash__name }}</a>
+    {% endfor %}
+  </section>
+{% else %}
+  <section class="panel">
+    <h2>خلاصهٔ نظرسنجی</h2>
+    <dl>
+      <div><dt>میانگین امتیاز</dt><dd>هنوز در دسترس نیست</dd></div>
+      <div><dt>تعداد شرکت‌کنندگان</dt><dd>هنوز در دسترس نیست</dd></div>
+    </dl>
+  </section>
+  <section class="panel">
+    <h2>ثبت‌نام و مراجعه</h2>
+    <p>درخواست مشتری برای بررسی موجود نیست.</p>
+  </section>
+{% endif %}
+{% endblock %}

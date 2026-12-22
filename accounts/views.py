@@ -7,8 +7,9 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import redirect_to_login
 from django.core import signing
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
-from django.http import Http404, HttpResponseBadRequest
+from django.db import IntegrityError, transaction
+from django.db.models import F
+from django.http import Http404, HttpResponseBadRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import Resolver404, resolve, reverse
 from django.utils import timezone
@@ -18,6 +19,8 @@ from django.views.decorators.http import require_http_methods, require_POST, req
 
 from .forms import CarWashEditForm, CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
 from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
+from .forms import WashAdminApplicationForm
+from .models import WashAdmin, WashAdminRequest
 
 
 def preview_allowed(request, mobile):
@@ -41,15 +44,18 @@ def preview_session_guard(get_response):
     return middleware
 
 
-def invitation_signer():
+def invitation_signer(*, salt="accounts.wash-invitation.v1"):
     key = settings.APPCARWASH_INVITATION_SIGNING_KEY
     if key:
-        return signing.Signer(key=key, salt="accounts.wash-invitation.v1", sep=".", fallback_keys=())
+        return signing.Signer(key=key, salt=salt, sep=".", fallback_keys=())
     return None
 
 
-def invitation_request_id(token):
-    signer = invitation_signer()
+ADMIN_SALT = "accounts.wash-admin-invitation.v1"
+
+
+def invitation_request_id(token, *, salt="accounts.wash-invitation.v1"):
+    signer = invitation_signer(salt=salt)
     if signer is None or len(token) > 63:
         return None
     try:
@@ -66,7 +72,7 @@ def safe_destination(value):
     welcome_url = reverse("welcome")
     allowed = (welcome_url, welcome_url + "#start", reverse("marketer_application"),
                reverse("marketer_requests"), reverse("marketer_dashboard"), reverse("wash_enrollment_requests"),
-               reverse("marketer_washes"), reverse("owner_washes"))
+               reverse("marketer_washes"), reverse("owner_washes"), reverse("admin_dashboard"))
     if value in allowed:
         return value
     if not isinstance(value, str):
@@ -79,8 +85,13 @@ def safe_destination(value):
         token = match.kwargs["token"]
         if value == reverse("wash_invitation", kwargs={"token": token}) and invitation_request_id(token):
             return value
-    elif match.url_name in ("wash_enrollment_review", "marketer_wash_edit", "owner_wash_dashboard"):
-        if 0 < match.kwargs["pk"] < 2**63 and value == reverse(match.url_name, kwargs=match.kwargs):
+    elif match.url_name == "admin_application":
+        token = match.kwargs["token"]
+        if invitation_request_id(token, salt=ADMIN_SALT) and value == reverse(match.url_name, args=[token]):
+            return value
+    elif match.url_name in ("wash_enrollment_review", "marketer_wash_edit", "owner_wash_dashboard",
+                            "admin_invitation", "admin_requests", "admin_review", "admin_list", "admin_home"):
+        if all(0 < key < 2**63 for key in match.kwargs.values()) and value == reverse(match.url_name, kwargs=match.kwargs):
             return value
     return welcome_url
 
@@ -114,6 +125,7 @@ def welcome(request):
         "admin": active_admin(request.user),
         "marketer": active_marketer(request.user),
         "wash_owner": owned_washes(request.user).exists(),
+        "wash_admin": request.user.is_authenticated and admin_memberships(request.user).exists(),
     })
 
 
@@ -126,7 +138,7 @@ def owner_wash_dashboard(request, pk=None):
     if pk is not None:
         if not 0 < pk < 2**63:
             raise Http404
-        wash = get_object_or_404(washes.values("name", "manager_first_name", "manager_last_name"), pk=pk)
+        wash = get_object_or_404(washes.values("id", "name", "manager_first_name", "manager_last_name"), pk=pk)
         return render(request, template, {
             "wash": wash,
             "has_other_washes": washes.exclude(pk=pk).exists(),
@@ -138,6 +150,172 @@ def owner_wash_dashboard(request, pk=None):
     if len(choices) == 1:
         return redirect("owner_wash_dashboard", pk=choices[0]["id"])
     return render(request, template, {"washes": choices})
+
+
+def admin_memberships(user):
+    return WashAdmin.objects.filter(
+        user=user, user__is_active=True, is_active=True, application__status="Approved",
+        application__wash_id=F("wash_id"), application__applicant_id=user.pk,
+        wash__enrollment__status="Approved",
+    )
+
+
+def owner_target(request, pk, *ids):
+    if not all(0 < key < 2**63 for key in (pk, *ids)):
+        raise Http404
+    return get_object_or_404(owned_washes(request.user).only("id", "name"), pk=pk)
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def admin_invitation(request, pk):
+    wash = owner_target(request, pk)
+    signer = invitation_signer(salt=ADMIN_SALT)
+    link = None
+    if signer:
+        path = reverse("admin_application", args=[signer.sign(str(pk))])
+        link = request.build_absolute_uri(path)
+    return render(request, "accounts/wash_admin_invitation.html", {"wash": wash, "link": link})
+
+
+@never_cache
+@require_http_methods(["GET", "HEAD", "POST"])
+@sensitive_post_parameters()
+def admin_application(request, token):
+    pk = invitation_request_id(token, salt=ADMIN_SALT)
+    if not pk:
+        raise Http404
+    wash = get_object_or_404(
+        CarWash.objects.only("id", "name"), pk=pk, enrollment__status="Approved",
+        enrollment__applicant__is_active=True,
+    )
+    if not request.user.is_authenticated:
+        return redirect_to_login(reverse("admin_application", args=[token]), reverse("login"))
+    if owned_washes(request.user).filter(pk=pk).exists():
+        raise PermissionDenied
+    posted = request.method == "POST"
+    form = WashAdminApplicationForm(request.POST if posted else None, initial={"mobile": request.user.mobile})
+    keys = set(request.POST) - {"csrfmiddlewaretoken"}
+    if request.FILES or keys - set(form.fields) or any(len(request.POST.getlist(k)) != 1 for k in keys):
+        return HttpResponseBadRequest("اطلاعات ارسالی معتبر نیست.")
+    context = {"wash": wash, "form": form}
+    lookup = {"wash": wash, "applicant": request.user}
+    if form.is_valid():
+        with transaction.atomic():
+            # Serialize submissions for this identity, including a retry after approval.
+            user = User.objects.select_for_update().get(pk=request.user.pk)
+            if not user.is_active or user.mobile != form.cleaned_data["mobile"]:
+                raise PermissionDenied
+            if not WashAdmin.objects.filter(wash=wash, user=user).exists():
+                WashAdminRequest.objects.get_or_create(
+                    **lookup, status="Pending", defaults={"full_name": form.cleaned_data["full_name"],
+                                                        "mobile": user.mobile},
+                )
+        return redirect("admin_application", token=token)
+    context["membership"] = WashAdmin.objects.filter(wash=wash, user=request.user).first()
+    context["latest"] = WashAdminRequest.objects.filter(**lookup).order_by("-pk").first()
+    return render(request, "accounts/wash_admin_application.html", context)
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def admin_requests(request, pk):
+    wash = owner_target(request, pk)
+    rows = WashAdminRequest.objects.filter(wash=wash).order_by("-submitted_at", "-pk")
+    return render(request, "accounts/wash_admin_requests.html", {
+        "wash": wash, "pending": rows.filter(status="Pending"), "history": rows.exclude(status="Pending"),
+    })
+
+
+def posted_choice(request, key, choices):
+    values = request.POST.getlist(key)
+    if (len(values) == 1 and values[0] in choices and not request.FILES
+            and not set(request.POST) - {"csrfmiddlewaretoken", key}):
+        return values[0]
+    return None
+
+
+@never_cache
+@require_http_methods(["GET", "HEAD", "POST"])
+@login_required(login_url="login")
+def admin_review(request, pk, request_id):
+    wash = owner_target(request, pk, request_id)
+    rows = WashAdminRequest.objects.filter(wash=wash)
+    if request.method != "POST":
+        return render(request, "accounts/wash_admin_review.html", {
+            "wash": wash, "item": get_object_or_404(rows, pk=request_id),
+        })
+    decision = posted_choice(request, "decision", ("approve", "reject"))
+    if not decision:
+        return HttpResponseBadRequest("تصمیم معتبر نیست.")
+    try:
+        with transaction.atomic():
+            item = get_object_or_404(rows.select_for_update(), pk=request_id)
+            if item.applicant_id == request.user.pk:
+                raise PermissionDenied
+            if item.status != "Pending":
+                return HttpResponse("این درخواست قبلاً بررسی شده است.", status=409)
+            if decision == "approve":
+                if not User.objects.select_for_update().filter(pk=item.applicant_id, is_active=True).exists():
+                    return HttpResponse("حساب متقاضی غیرفعال است.", status=409)
+                item.status = "Approved"
+            else:
+                item.status = "Rejected"
+            item.reviewed_by = request.user
+            item.reviewed_at = timezone.now()
+            item.save(update_fields=["status", "reviewed_by", "reviewed_at"])
+            if decision == "approve":
+                WashAdmin.objects.create(wash=wash, user_id=item.applicant_id, application=item)
+    except IntegrityError:
+        return HttpResponse("ثبت تصمیم انجام نشد. درخواست را دوباره بررسی کنید.", status=409)
+    return redirect("admin_review", pk=pk, request_id=request_id)
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def admin_list(request, pk):
+    wash = owner_target(request, pk)
+    members = list(WashAdmin.objects.filter(wash=wash).select_related("application").order_by("pk"))
+    active = sum(member.is_active for member in members)
+    return render(request, "accounts/wash_admin_list.html", {
+        "wash": wash, "members": members, "active": active, "inactive": len(members) - active,
+    })
+
+
+@never_cache
+@require_POST
+@login_required(login_url="login")
+def admin_status(request, pk, admin_id):
+    wash = owner_target(request, pk, admin_id)
+    state = posted_choice(request, "state", ("activate", "deactivate"))
+    if not state:
+        return HttpResponseBadRequest("وضعیت معتبر نیست.")
+    if not WashAdmin.objects.filter(wash=wash, pk=admin_id).update(is_active=state == "activate"):
+        raise Http404
+    return redirect("admin_list", pk=pk)
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def admin_dashboard(request, pk=None):
+    choices = admin_memberships(request.user).values("wash_id", "wash__name").order_by("wash__name", "wash_id")
+    if pk is None:
+        washes = list(choices)
+        if not washes:
+            raise PermissionDenied
+        if len(washes) == 1:
+            return redirect("admin_home", pk=washes[0]["wash_id"])
+        return render(request, "accounts/wash_admin_dashboard.html", {"choices": washes})
+    if not 0 < pk < 2**63:
+        raise Http404
+    membership = get_object_or_404(choices, wash_id=pk)
+    return render(request, "accounts/wash_admin_dashboard.html", {
+        "name": membership["wash__name"], "multiple": choices.exclude(wash_id=pk).exists(),
+    })
 
 
 @never_cache
