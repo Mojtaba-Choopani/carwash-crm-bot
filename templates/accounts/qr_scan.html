@@ -1,0 +1,16 @@
+{% extends "accounts/wash_owner_dashboard.html" %}
+{% block title %}اسکن کد QR کارواش{% endblock %}
+{% block content %}
+<header class="banner">
+  <h1>اسکن کد QR کارواش</h1>
+</header>
+<section class="panel">
+  {% if wash %}
+    <h2>{{ wash.name }}</h2>
+    <p>ثبت‌نام مشتری و ثبت مراجعه هنوز در دسترس نیست.</p>
+  {% else %}
+    <p role="alert">نشست QR معتبر نیست؛ لطفاً کد کارواش را مجدداً اسکن کنید.</p>
+  {% endif %}
+</section>
+<nav aria-label="ناوبری"><a href="{% url 'login' %}">بازگشت به صفحهٔ اصلی</a></nav>
+{% endblock %}

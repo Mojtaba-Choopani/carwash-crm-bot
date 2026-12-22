@@ -59,6 +59,10 @@ LOCAL_OTP_PREVIEW = (
     and DATABASES["default"]["PORT"] == "5454"
 )
 
+APPCARWASH_QR_BASE_URL = os.getenv(
+    "APPCARWASH_QR_BASE_URL", "http://127.0.0.1:8000" if LOCAL_OTP_PREVIEW else ""
+).strip().rstrip("/")
+
 # Operator-designated synthetic identities only. Empty by default.
 PREVIEW_MOBILES = frozenset(
     value.strip() for value in os.getenv("APPCARWASH_PREVIEW_MOBILES", "").split(",")

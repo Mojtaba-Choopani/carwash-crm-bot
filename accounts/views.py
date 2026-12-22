@@ -1,5 +1,10 @@
 from contextlib import nullcontext
+from datetime import datetime, timedelta
 from math import ceil
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import segno
 
 from django.conf import settings
 from django.contrib import auth
@@ -53,6 +58,7 @@ def invitation_signer(*, salt="accounts.wash-invitation.v1"):
 
 
 ADMIN_SALT = "accounts.wash-admin-invitation.v1"
+QR_SALT = "accounts.wash-qr.v1"
 
 
 def invitation_request_id(token, *, salt="accounts.wash-invitation.v1"):
@@ -90,9 +96,11 @@ def safe_destination(value):
         token = match.kwargs["token"]
         if invitation_request_id(token, salt=ADMIN_SALT) and value == reverse(match.url_name, args=[token]):
             return value
+    elif match.url_name == "qr_destination" and value == reverse(match.url_name, kwargs=match.kwargs):
+        return value
     elif match.url_name in ("wash_enrollment_review", "marketer_wash_edit", "owner_wash_dashboard",
                             "admin_invitation", "admin_requests", "admin_review", "admin_list", "admin_home",
-                            "wash_status"):
+                            "wash_status", "wash_qr", "wash_qr_svg"):
         if all(0 < key < 2**63 for key in match.kwargs.values()) and value == reverse(match.url_name, kwargs=match.kwargs):
             return value
     return welcome_url
@@ -170,6 +178,82 @@ def owner_target(request, pk, *ids, lock=False):
     if lock:
         washes = washes.select_for_update(of=("self",))
     return get_object_or_404(washes, pk=pk)
+
+
+def qr_target(wash):
+    base = settings.APPCARWASH_QR_BASE_URL
+    signer = invitation_signer(salt=QR_SALT)
+    if not signer or not base or len(base) > 300:
+        return None
+    try:
+        url = urlsplit(base)
+        local = settings.LOCAL_OTP_PREVIEW and url.hostname in ("localhost", "127.0.0.1")
+        if (not url.hostname or url.username is not None or url.port == 0
+                or base != f"{url.scheme}://{url.netloc}" or "\\" in base or " " in base
+                or not (url.scheme == "https" or (local and url.scheme == "http"))):
+            return None
+    except ValueError:
+        return None
+    return base + reverse("qr_scan", args=[signer.sign(str(wash.pk))])
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def wash_qr(request, pk):
+    wash = owner_target(request, pk)
+    ready = bool(qr_target(wash))
+    return render(request, "accounts/wash_qr.html", {"wash": wash, "ready": ready},
+                  status=200 if ready else 503)
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def wash_qr_svg(request, pk):
+    target = qr_target(owner_target(request, pk))
+    if not target:
+        return HttpResponse(status=503)
+    response = HttpResponse(content_type="image/svg+xml")
+    response["Content-Disposition"] = f'attachment; filename="appcar-wash-{pk}-QR.svg"'
+    segno.make_qr(target, error="m").save(response, kind="svg", border=4, light="white", scale=16)
+    return response
+
+
+def scan_washes():
+    return CarWash.objects.filter(enrollment__status=CarWashEnrollmentRequest.Status.APPROVED)
+
+
+@never_cache
+@require_http_methods(["GET"])
+def qr_scan(request, token):
+    pk = invitation_request_id(token, salt=QR_SALT)
+    if not pk or not scan_washes().filter(pk=pk).exists():
+        raise Http404
+    scan_id = uuid4()
+    request.session["qr_scan"] = {
+        "id": str(scan_id), "wash": pk, "at": timezone.now().isoformat(),
+    }
+    return redirect("qr_destination", scan_id=scan_id)
+
+
+def scanned_wash(request, scan_id):
+    scan = request.session.get("qr_scan")
+    if not scan or scan["id"] != str(scan_id):
+        return None
+    elapsed = timezone.now() - datetime.fromisoformat(scan["at"])
+    if not timedelta() <= elapsed < timedelta(hours=1):
+        return None
+    return scan_washes().only("id", "name").filter(pk=scan["wash"]).first()
+
+
+@never_cache
+@require_safe
+def qr_destination(request, scan_id):
+    wash = scanned_wash(request, scan_id)
+    if wash and not request.user.is_authenticated:
+        return redirect_to_login(request.path, login_url=reverse("login"))
+    return render(request, "accounts/qr_scan.html", {"wash": wash}, status=200 if wash else 410)
 
 
 WASH_STATUSES = {

@@ -5,6 +5,7 @@ from decimal import Decimal
 from io import StringIO
 from unittest.mock import patch
 from urllib.parse import urlsplit
+from xml.etree import ElementTree
 
 from django.conf import settings
 from django.contrib.auth import SESSION_KEY, get_user_model
@@ -24,7 +25,7 @@ from .forms import CarWashEditForm, CarWashEnrollmentForm, CodeForm, LoginForm, 
 from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 from .views import invitation_signer, marketer_dashboard, safe_destination
 from .models import CarWashStatus, WashAdmin, WashAdminRequest
-from .views import ADMIN_SALT
+from .views import ADMIN_SALT, QR_SALT, qr_target
 
 
 class PostgreSQLRunner(DiscoverRunner):
@@ -1112,8 +1113,8 @@ class WashOwnerDashboardTests(TestCase):
             "مدیریت مشتریان", "کد QR کارواش", "در انتظار تأیید", "مدیران کارواش", "دعوت مدیر", "پیام‌ها",
         ):
             self.assertContains(response, label)
-        self.assertContains(response, "هنوز در دسترس نیست", count=6)
-        for route in ("admin_list", "admin_invitation", "admin_requests", "wash_status"):
+        self.assertContains(response, "هنوز در دسترس نیست", count=5)
+        for route in ("admin_list", "admin_invitation", "admin_requests", "wash_status", "wash_qr"):
             self.assertContains(response, 'href="{}"'.format(reverse(route, args=[self.wash.pk])))
         self.assertNotContains(response, self.other_wash.name)
         self.assertNotContains(response, "انتخاب کارواش دیگر")
@@ -1540,6 +1541,103 @@ class WashStatusTests(AdminFixtures, TestCase):
         with self.assertRaises(IntegrityError), transaction.atomic():
             rows.delete()
         self.assertEqual(rows.get().status, "Busy")
+
+
+@override_settings(LOCAL_OTP_PREVIEW=True, APPCARWASH_INVITATION_SIGNING_KEY="isolated-test-key",
+                   APPCARWASH_QR_BASE_URL="https://wash.example",
+                   PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"})
+class WashQRTests(AdminFixtures, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.page = reverse("wash_qr", args=[self.wash.pk])
+        self.svg = reverse("wash_qr_svg", args=[self.wash.pk])
+        self.scan = urlsplit(qr_target(self.wash)).path
+
+    def test_printable_stable_svg(self):
+        page = self.owner_client.get(self.page)
+        self.assertContains(page, self.wash.name)
+        self.assertContains(page, self.svg, count=2)
+        image = self.owner_client.get(self.svg)
+        self.assertEqual(image["Content-Type"], "image/svg+xml")
+        self.assertIn("attachment;", image["Content-Disposition"])
+        self.assertIn("no-store", image["Cache-Control"])
+        root = ElementTree.fromstring(image.content)
+        self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
+        self.assertEqual(root.get("width"), root.get("height"))
+        self.assertNotIn(b"<script", image.content)
+        self.assertTrue(qr_target(self.wash).startswith("https://wash.example/scan/"))
+        with self.settings(SECRET_KEY="different-session-key"):
+            self.assertEqual(qr_target(self.wash), "https://wash.example" + self.scan)
+        self.assertEqual(self.owner_client.get(self.svg, HTTP_HOST="localhost").content, image.content)
+        other = self.make_wash(self.owner, "دیگر")
+        self.assertNotEqual(self.owner_client.get(reverse("wash_qr_svg", args=[other.pk])).content,
+                            image.content)
+
+    def test_owner_only(self):
+        self.approve()
+        for path in (self.page, self.svg):
+            self.assertEqual(self.client.get(path).status_code, 302)
+            self.assertEqual(self.person_client.get(path).status_code, 404)
+            self.assertEqual(self.signed(self.other).get(path).status_code, 404)
+            self.assertEqual(self.owner_client.post(path).status_code, 405)
+            self.assertEqual(safe_destination(path), path)
+        self.assertEqual(self.owner_client.get(reverse("wash_qr", args=[self.second.pk])).status_code, 404)
+        User.objects.filter(pk=self.owner.pk).update(is_active=False)
+        self.assertEqual(self.owner_client.get(self.svg).status_code, 302)
+
+    def test_missing_or_unsafe_configuration(self):
+        for base in ("", "http://example.org", "https://user@example.org", "https://a.org/?q=1"):
+            with self.settings(APPCARWASH_QR_BASE_URL=base):
+                self.assertEqual(self.owner_client.get(self.svg).status_code, 503)
+        with self.settings(APPCARWASH_INVITATION_SIGNING_KEY=""):
+            self.assertEqual(self.owner_client.get(self.page).status_code, 503)
+            self.assertEqual(self.client.get(self.scan).status_code, 404)
+
+    def test_signature_isolation_and_invalid_requests(self):
+        for token in (invitation_signer().sign(str(self.wash.pk)),
+                      invitation_signer(salt=ADMIN_SALT).sign(str(self.wash.pk)),
+                      invitation_signer(salt=QR_SALT).sign(str(2**63 - 1)), "bad"):
+            self.assertEqual(self.client.get(reverse("qr_scan", args=[token])).status_code, 404)
+        self.assertEqual(self.client.get(self.scan[:-1] + "x/").status_code, 404)
+        self.assertEqual(self.client.head(self.scan).status_code, 405)
+        self.assertEqual(self.client.post(self.scan).status_code, 405)
+        self.assertNotIn("qr_scan", self.client.session)
+        self.assertEqual(safe_destination(self.scan), reverse("welcome"))
+
+    def test_scan_survives_otp_without_renewal(self):
+        dest = self.client.get(self.scan).url
+        before = self.client.session["qr_scan"]
+        self.assertRedirects(self.client.get(dest), "/?next=" + dest)
+        old_key = self.client.session.session_key
+        with patch("accounts.models.secrets.randbelow", return_value=1234):
+            issue = self.client.post("/", {"mobile": self.person.mobile})
+        result = self.client.post("/", {"stage": "verify", "number": issue.context["number"], "code": "01234"})
+        self.assertRedirects(result, dest)
+        self.assertNotEqual(self.client.session.session_key, old_key)
+        self.assertContains(self.client.get(dest), self.wash.name)
+        self.assertEqual(before, self.client.session["qr_scan"])
+        self.assertEqual(safe_destination(dest + "?next=/"), reverse("welcome"))
+
+    def test_expiry_and_rescan(self):
+        now = timezone.now()
+        with patch("accounts.views.timezone.now", return_value=now):
+            dest = self.person_client.get(self.scan).url
+        for seconds, expected in ((3599.999999, 200), (3600, 410), (3601, 410)):
+            with patch("accounts.views.timezone.now", return_value=now + timedelta(seconds=seconds)):
+                self.assertEqual(self.person_client.get(dest).status_code, expected)
+        new = self.person_client.get(self.scan).url
+        self.assertNotEqual(dest, new)
+        self.assertEqual(self.person_client.get(new).status_code, 200)
+
+    def test_session_and_wash_isolation(self):
+        dest = self.person_client.get(self.scan).url
+        self.assertEqual(self.owner_client.get(dest).status_code, 410)
+        new = self.person_client.get(urlsplit(qr_target(self.second)).path).url
+        self.assertEqual(self.person_client.get(dest).status_code, 410)
+        page = self.person_client.get(new)
+        self.assertContains(page, self.second.name)
+        self.assertNotContains(page, self.wash.name)
+        self.assertIn("no-store", page["Cache-Control"])
 
 
 class IdentityTests(SimpleTestCase):

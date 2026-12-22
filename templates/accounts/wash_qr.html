@@ -1,0 +1,24 @@
+{% extends "accounts/wash_owner_dashboard.html" %}
+{% block title %}کد QR اختصاصی کارواش{% endblock %}
+{% block content %}
+<nav aria-label="ناوبری">
+  <a href="{% url 'owner_wash_dashboard' wash.id %}">بازگشت به داشبورد</a>
+</nav>
+<header class="banner">
+  <h1>کد QR اختصاصی کارواش</h1>
+  <p>{{ wash.name }}</p>
+</header>
+<section class="panel" style="text-align: center">
+  <h2>{{ wash.name }}</h2>
+  {% if ready %}
+    {% url 'wash_qr_svg' wash.id as svg %}
+    <img src="{{ svg }}" alt="کد QR ثبت‌نام و ثبت مراجعه در {{ wash.name }}"
+         style="width: 85%; max-width: 320px; aspect-ratio: 1; display: block; margin: auto">
+    <p>برای ثبت‌نام مشتری، این کد را اسکن کنید.</p>
+    <a class="status-link" style="background: #006e71; color: white; justify-content: center; width: 100%"
+       href="{{ svg }}" download>دانلود کد QR برای چاپ</a>
+  {% else %}
+    <p role="alert">کد QR در حال حاضر در دسترس نیست.</p>
+  {% endif %}
+</section>
+{% endblock %}

@@ -79,7 +79,7 @@
         <h2 id="shortcuts-heading">دسترسی سریع</h2>
         <ul class="tiles">
           <li class="tile"><strong>مدیریت مشتریان</strong><small>هنوز در دسترس نیست</small></li>
-          <li class="tile"><strong>کد QR کارواش</strong><small>هنوز در دسترس نیست</small></li>
+          <li class="tile"><a href="{% url 'wash_qr' wash.id %}"><span><strong>کد QR کارواش</strong><small>ثبت‌نام و ثبت مراجعه</small></span></a></li>
           <li class="tile"><strong>در انتظار تأیید</strong><small>هنوز در دسترس نیست</small></li>
           <li class="tile"><a href="{% url 'admin_list' wash.id %}"><strong>مدیران کارواش</strong></a></li>
           <li class="tile"><a href="{% url 'admin_invitation' wash.id %}"><strong>دعوت مدیر</strong></a></li>
