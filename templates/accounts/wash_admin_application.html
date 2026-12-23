@@ -1,28 +1,28 @@
-{% extends "accounts/wash_owner_dashboard.html" %}
+{% extends "accounts/base.html" %}
+{% load static tz %}
 {% block title %}عضویت ادمین کارواش{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="کاربر جدید" current="" %}{% endblock %}
 {% block content %}
-<nav aria-label="ناوبری">
-  <a href="{% url 'welcome' %}">بازگشت</a>
-</nav>
-<header class="banner">
-  <h1>عضویت ادمین کارواش</h1>
+<div class="lead"><a class="icon" href="{% url 'welcome' %}" aria-label="بازگشت">{% include "accounts/components/icon.html" with name="back" %}</a><small>کاربر جدید</small></div>
+<div class="hero"><div hidden></div>
+  <h2>عضویت ادمین کارواش</h2>
   <p>{{ wash.name }}</p>
-</header>
+</div>
 <section class="panel">
   {% if membership %}
-    <p role="status">{% if membership.is_active %}شما ادمین فعال این کارواش هستید.{% else %}دسترسی شما غیرفعال است. برای فعال‌سازی با مالک کارواش تماس بگیرید.{% endif %}</p>
+    <p class="info" role="status">{% if membership.is_active %}شما ادمین فعال این کارواش هستید.{% else %}دسترسی شما غیرفعال است. برای فعال‌سازی با مالک کارواش تماس بگیرید.{% endif %}</p>
   {% elif latest.status == "Pending" %}
-    <p role="status">درخواست عضویت ادمین ثبت شد و تا تأیید یا رد مدیر دعوت‌کننده در وضعیت انتظار باقی می‌ماند. این درخواست مهلت انقضا ندارد و امکان ثبت درخواست تکراری وجود ندارد.</p>
+    <p class="info" role="status">درخواست عضویت ادمین ثبت شد و تا تأیید یا رد مدیر دعوت‌کننده در وضعیت انتظار باقی می‌ماند. این درخواست مهلت انقضا ندارد و امکان ثبت درخواست تکراری وجود ندارد.</p>
   {% else %}
     {% if latest %}<p>درخواست قبلی رد شد. می‌توانید دوباره درخواست بدهید.</p>{% endif %}
     <p>جهت عضویت به عنوان ادمین <strong>{{ wash.name }}</strong> اطلاعات زیر تکمیل و ارسال گردد:</p>
     <form method="post" novalidate>
       {% csrf_token %}
-      {% for field in form %}
+      {% for field in form %}<div class="field">
         {{ field.label_tag }}{{ field }}
         {% if field.errors %}<p role="alert" id="{{ field.auto_id }}_error">{{ field.errors.0 }}</p>{% endif %}
-      {% endfor %}
-      <button type="submit">ارسال</button>
+      </div>{% endfor %}
+      <button class="btn full" type="submit">ارسال</button>
     </form>
   {% endif %}
 </section>

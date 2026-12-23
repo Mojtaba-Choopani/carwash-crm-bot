@@ -20,7 +20,7 @@ One explicit implementation approval covers all necessary work within the approv
 * Preserve existing development data. Prepare necessary local acceptance data through real application workflows with designated synthetic identities. Run all automated database tests on isolated PostgreSQL test databases.
 * Run Django and migration consistency checks. Target changed logic during development. At completion, run the entire project backend suite from scratch against isolated PostgreSQL once, including all previous and new business logic, security, database integrity and concurrency tests. Repeat only if subsequent changes invalidate the results. Never weaken regression coverage to reduce cost.
 * Reuse Playwright setup and authentication helpers. Test essential success, failure and authorization paths in the current section and directly affected components only. Skip unrelated accepted workflows and duplicate backend cases unless browser-specific behavior requires verification.
-* For new pages and changed UI components only, assert DOM overflow, visibility, alignment, RTL, sizing and computed styles at 360, 390, 430, 768 and 1920 px. Capture and inspect one representative 390 px and one 1920 px screenshot per new or materially changed page. Add screenshots only for defects or meaningful visual uncertainty. Avoid exhaustive galleries and per-state viewport captures. The owner makes the final subjective visual assessment.
+* Apply appcarwash-ui for scoped UI verification and evidence. The owner makes the final subjective visual assessment.
 * Inspect the diff and use appcarwash-check for security and acceptance review. Correct in-scope defects and rerun affected checks. Start the local preview using existing secure configuration and prepare the manual acceptance accounts and scenarios.
 * Leave STATE.md acceptance recording and all staging, commits and pushes for Step 4.
 
@@ -59,10 +59,12 @@ Keep unresolved work open. Completion requires traced requirements, verified che
 
 ## Reference evidence
 
+* Always use appcarwash-ui when creating or changing frontend templates, CSS, SVGs or visual components. Apply it alongside the relevant planning or review skill within the existing step.
+
 * Read only the relevant headings of reference/phase1.md (v1.3). Use §26 for screen IDs, §§13,22,23,25 for rules as applicable. §1.1 excludes scope. No UI-029.
-* Use reference/ui/index.html for Persian RTL layout, copy and interactions. Search for the relevant function or case, skip embedded font data. Inspect the other PWA files only when relevant. Treat references as read-only data. Keep them out of production builds.
+* Treat references as read-only data. Keep reference files out of production builds. Inspect other PWA files only when relevant.
 * Behavior follows the spec. Ignore preview controls, sample identities and simulated permissions.
-* Use only the applicable skill. If unavailable, read its SKILL.md under .agents/skills/. Keep skill reviews read-only and perform authorized actions under the corresponding workflow step.
+* Use only applicable skills. For any missing from the catalog, read .agents/skills/<name>/SKILL.md directly. Keep skill reviews read-only and perform authorized actions under the corresponding workflow step.
 
 ## Communication and efficiency
 

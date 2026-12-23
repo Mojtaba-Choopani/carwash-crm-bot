@@ -1,47 +1,24 @@
-{% load static %}
-<!doctype html>
-<html lang="fa" dir="rtl">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>بررسی درخواست بازاریابی | اپ‌کار</title>
-  <link rel="stylesheet" href="{% static 'css/login.css' %}">
-  <style>
-    main { max-width: 480px; background: none; padding: 0; border: 0; box-shadow: none; }
-    a { display: flex; align-items: center; min-height: 44px; color: #006e71; }
-    section { padding: 18px; border: 1px solid #dfe8ec; border-radius: 18px;
-              background: white; overflow-wrap: anywhere; }
-    h1 { font-size: 18px; padding-bottom: 12px; border-bottom: 1px solid #dfe8ec; }
-    form { display: flex; gap: 10px; }
-    button[value="reject"] { color: #a52f36; background: #ffedef; }
-    .sms { margin-top: 14px; border-radius: 10px; font-weight: bold; justify-content: center;
-           text-decoration: none; color: white; background: #006e71; }
-    .result { margin-top: 14px; padding: 12px; border-radius: 12px; background: #e6f7f1; }
-    .rejected { color: #a52f36; background: #ffedef; }
-  </style>
-</head>
-<body>
-  <main>
-    <a href="{% url 'marketer_requests' %}">بازگشت به پیام‌ها</a>
-    <section>
-      <h1>{% if application.status == "Pending" %}درخواست همکاری جدید{% else %}درخواست بازاریابی{% endif %}</h1>
+{% extends "accounts/base.html" %}
+{% load static tz %}
+{% block title %}بررسی درخواست بازاریابی{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مدیر سامانه" current="messages" admin=True %}{% endblock %}
+{% block content %}
+<div class="lead"><a class="icon" href="{% url 'marketer_requests' %}" aria-label="بازگشت به پیام‌ها">{% include "accounts/components/icon.html" with name="back" %}</a><small>مدیر سامانه</small></div>
+<section class="panel">
+      <h3>{% if application.status == "Pending" %}درخواست همکاری جدید{% else %}درخواست بازاریابی{% endif %}</h3><div class="divider"></div>
       <p>آقای/خانم <b>{{ application.first_name }} {{ application.last_name }}</b> با شماره همراه
         <bdi dir="ltr">{{ application.mobile }}</bdi> درخواست همکاری ارسال کرده است.</p>
       <small>زمان ثبت: <bdi dir="ltr">{{ application.submitted_at|date:"Y/m/d H:i" }}</bdi></small>
-    </section>
-    {% if conflict %}<p role="alert">این درخواست قبلاً بررسی شده است.</p>{% endif %}
+
+    {% if conflict %}<p class="error" role="alert">این درخواست قبلاً بررسی شده است.</p>{% endif %}
     {% if application.status == "Pending" %}
       {% if own %}
         <p>بررسی درخواست خودتان مجاز نیست.</p>
       {% else %}
-        <form method="post">
-          {% csrf_token %}
-          <button type="submit" name="decision" value="approve">تأیید</button>
-          <button type="submit" name="decision" value="reject">رد</button>
-        </form>
+
       {% endif %}
     {% else %}
-      <p role="status" class="result{% if application.status == 'Rejected' %} rejected{% endif %}">
+      <p role="status" class="{% if application.status == 'Rejected' %}error{% else %}success{% endif %}">
         {% if application.status == "Approved" %}درخواست تأیید شد.{% else %}درخواست رد شد.{% endif %}
       </p>
       {% if application.reviewed_by_id %}
@@ -49,7 +26,14 @@
           <bdi dir="ltr">{{ application.reviewed_at|date:"Y/m/d H:i" }}</bdi></p>
       {% endif %}
     {% endif %}
-    <a class="sms" href="sms:{{ application.mobile }}">پیام خصوصی</a>
-  </main>
-</body>
-</html>
+
+</section>
+{% if application.status == "Pending" and not own %}
+<form method="post" class="twocol">
+          {% csrf_token %}
+          <button class="btn full" type="submit" name="decision" value="approve">تأیید</button>
+          <button class="btn full danger" type="submit" name="decision" value="reject">رد</button>
+        </form>
+{% endif %}
+<a class="btn secondary full" href="sms:{{ application.mobile }}">پیام خصوصی</a>
+{% endblock %}

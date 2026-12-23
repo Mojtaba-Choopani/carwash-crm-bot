@@ -1,0 +1,6 @@
+<header>
+  <div class="brand"><img alt="" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj48cmVjdCB3aWR0aD0iMTAwIiBoZWlnaHQ9IjEwMCIgZmlsbD0iIzAwNmU3MSIvPjxwYXRoIGQ9Ik0yMCA2MVEyMCA1MSAyNyA0OUwzNCAzNFEzNiAzMCA0MyAzMEg1N1E2NCAzMCA2NiAzNEw3MyA0OVE4MCA1MSA4MCA2MVY3Mkg3MFY2NkgzMFY3MkgyMFoiIGZpbGw9IndoaXRlIi8+PHBhdGggZD0iTTM0IDQ3TDM5IDM2SDYxTDY2IDQ3WiIgZmlsbD0iIzAwNmU3MSIvPjxwYXRoIGQ9Ik0zMCA1N2g3bTI2IDBoNyIgc3Ryb2tlPSIjMDA2ZTcxIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxwYXRoIGQ9Ik03NSAxNEw3OCAyM0w4NyAyNkw3OCAyOUw3NSAzOEw3MiAyOUw2MyAyNkw3MiAyM1oiIGZpbGw9IiM4YmY1ZDgiLz48L3N2Zz4K">اپ‌کار</div>
+  <div class="inline">
+    {% if auth_only %}{% elif messages_url %}<a class="icon" href="{{ messages_url }}" aria-label="پیام‌ها">{% include "accounts/components/icon.html" with name="bell" %}</a>{% else %}<button class="icon" disabled aria-label="پیام‌ها">{% include "accounts/components/icon.html" with name="bell" %}</button>{% endif %}
+  </div>
+</header>

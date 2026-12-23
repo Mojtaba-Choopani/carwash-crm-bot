@@ -1,32 +1,32 @@
-{% extends "accounts/wash_owner_dashboard.html" %}
+{% extends "accounts/base.html" %}
+{% load static tz %}
 {% block title %}پیام‌ها و درخواست‌ها{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مدیر اصلی کارواش" current="messages" owner=True %}{% endblock %}
 {% block content %}
-<nav aria-label="ناوبری">
-  <a href="{% url 'owner_wash_dashboard' wash.id %}">بازگشت به داشبورد</a>
-</nav>
-<header class="banner">
-  <h1>پیام‌ها و درخواست‌ها</h1>
-  <p>{{ wash.name }}</p>
-</header>
-<h2>درخواست‌های ثبت‌نام و مراجعه مشتریان</h2>
-{% for item in requests %}
-  <section class="panel registration">
-    {% if item.kind == "Visit" %}<a href="{% url 'visit_review' item.wash_id item.pk %}">ثبت مراجعه · {{ item.full_name }}</a>{% else %}<a href="{% url 'customer_review' wash.id item.pk %}">{{ item.full_name }}</a>{% endif %}
-    <p data-seconds="{{ item.remaining_seconds|stringformat:'d' }}">{{ item.deadline|timeuntil }}</p>
-  </section>
-{% empty %}<p class="panel">درخواست مشتری برای بررسی موجود نیست.</p>{% endfor %}
-<h2>عضویت ادمین در انتظار بررسی</h2>
+<div class="lead"><a class="icon" href="{% url 'owner_wash_dashboard' wash.id %}" aria-label="بازگشت به داشبورد">{% include "accounts/components/icon.html" with name="back" %}</a><small>مدیر اصلی کارواش</small></div>
+<h2>پیام‌ها و درخواست‌ها</h2><p class="muted">{{ wash.name }}</p>
+
+<h3 class="visually-hidden">عضویت ادمین در انتظار بررسی</h3>
 {% for item in pending %}
-  <section class="panel">
-    <a href="{% url 'admin_review' wash.id item.pk %}">{{ item.full_name }}</a>
-    <bdi dir="ltr">{{ item.submitted_at|date:"Y/m/d H:i" }}</bdi>
-  </section>
+  {% url "admin_review" wash.id item.pk as target %}
+  {% include "accounts/components/card.html" with icon="shield" label="عضویت ادمین" description=item.full_name href=target only %}
+  <bdi dir="ltr">{{ item.submitted_at|date:"Y/m/d H:i" }}</bdi>
+
 {% empty %}<p class="panel">درخواستی در انتظار بررسی نیست.</p>{% endfor %}
-<h2>سوابق بررسی</h2>
+{% for item in requests %}
+  {% if item.kind == "Visit" %}
+    {% url "visit_review" item.wash_id item.pk as target %}
+    {% include "accounts/components/card.html" with icon="car" tone=2 label="تأیید مراجعه" description=item.full_name href=target only %}
+  {% else %}
+    {% url "customer_review" item.wash_id item.pk as target %}
+    {% include "accounts/components/card.html" with icon="user" tone=1 label="ثبت‌نام "|add:item.full_name description=item.deadline|timeuntil seconds=item.remaining_seconds href=target only %}
+  {% endif %}
+{% empty %}<p class="info">درخواست مشتری برای بررسی موجود نیست.</p>{% endfor %}
+<h3 class="section">سوابق بررسی</h3>
 {% for item in history %}
-  <section class="panel">
-    <a href="{% url 'admin_review' wash.id item.pk %}">{{ item.full_name }} · {{ item.get_status_display }}</a>
-    <bdi dir="ltr">{{ item.reviewed_at|date:"Y/m/d H:i" }}</bdi>
-  </section>
+  {% url "admin_review" wash.id item.pk as target %}
+  {% include "accounts/components/card.html" with icon="shield" label="عضویت ادمین" description=item.full_name href=target only %}
+  <bdi dir="ltr">{{ item.reviewed_at|date:"Y/m/d H:i" }}</bdi>
+  {{ item.get_status_display }}
 {% empty %}<p class="panel">هنوز درخواستی بررسی نشده است.</p>{% endfor %}
 {% endblock %}

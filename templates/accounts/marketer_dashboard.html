@@ -1,30 +1,16 @@
-{% load static %}
-<!doctype html>
-<html lang="fa" dir="rtl">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>پنل بازاریابی | اپ‌کار</title>
-  <link rel="stylesheet" href="{% static 'css/login.css' %}">
-  <style>
-    main { max-width: 480px; padding: 0; background: none; border: 0; box-shadow: none; }
-    a { display: inline-flex; min-height: 44px; align-items: center; color: #006e71; }
-    section { margin-top: 12px; padding: 14px 18px; background: white;
-              border: 1px solid #dfe8ec; border-radius: 18px; }
-    h2 { font-size: 16px; margin: 0; }
-    section p { color: #486274; margin-bottom: 0; }
-  </style>
-</head>
-<body>
-  <main>
-    <a href="{% url 'welcome' %}">بازگشت</a>
-    <h1>پنل بازاریابی</h1>
-    <section>
-      <h2>کارواش‌های ثبت‌شده</h2>
-      <a href="{% url 'marketer_washes' %}">مشاهدهٔ کارواش‌های ثبت‌شده</a>
-    </section>
-    <section>
-      <h2>دعوت کارواش</h2>
+{% extends "accounts/base.html" %}
+{% load static tz %}
+{% block title %}پنل بازاریابی{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="بازاریاب" current="home" marketing=True %}{% endblock %}
+{% block content %}
+<h1>{{ marketer_name|default:"بازاریاب" }}</h1><p>پنل بازاریابی</p>
+{% url "marketer_washes" as destination %}
+{% include "accounts/components/card.html" with layout="entry" icon="car" label="کارواش‌های ثبت‌شده" description="مشاهدهٔ کارواش‌های ثبت‌شده" tone="0" href=destination only %}
+{% include "accounts/components/card.html" with layout="entry" icon="link" label="دعوت کارواش" description="ارسال لینک برای مدیر کارواش" tone="1" href="#invitation" only %}
+{% url "wash_enrollment_requests" as destination %}
+{% include "accounts/components/card.html" with layout="entry" icon="mail" label="درخواست‌های عضویت" description="مشاهدهٔ درخواست‌های کارواش" tone="2" href=destination only %}
+<section class="panel" id="invitation">
+
       {% if invitation_url %}
         <label for="wash-invitation-url">لینک دعوت برای کپی</label>
         <input id="wash-invitation-url" type="url" dir="ltr" value="{{ invitation_url }}" readonly>
@@ -32,10 +18,5 @@
         <p>هنوز در دسترس نیست</p>
       {% endif %}
     </section>
-    <section>
-      <h2>درخواست‌های عضویت</h2>
-      <a href="{% url 'wash_enrollment_requests' %}">مشاهدهٔ درخواست‌های کارواش</a>
-    </section>
-  </main>
-</body>
-</html>
+<div class="extra"><a href="{% url 'welcome' %}">بازگشت</a></div>
+{% endblock %}

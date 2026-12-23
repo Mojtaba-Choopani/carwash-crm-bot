@@ -1,0 +1,64 @@
+{% load static %}
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#006e71">
+  <title>اپ‌کار | {% block title %}اپ‌کار{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'css/app.css' %}">
+  {% block styles %}{% endblock %}
+</head>
+<body>
+{% block shell %}{% endblock %}
+  <main tabindex="-1" class="{% block width %}{% endblock %}">
+    {% block content %}{% endblock %}
+  </main>
+</div>
+{% if registrations or requests or visits or last or scan_seconds or item.deadline or remaining_ms != None %}
+  <script>
+    for (const label of document.querySelectorAll('[data-seconds]')) {
+      const end = performance.now() + Number(label.dataset.seconds) * 1000;
+      function tick() {
+        const left = end - performance.now();
+        if (left <= 0) {
+          label.textContent = 'مهلت پایان یافت.';
+          const section = label.closest('section');
+          const actions = section?.nextElementSibling;
+          const scope = actions?.matches('form.twocol, form.registration') ? actions : section;
+          scope?.querySelectorAll('button').forEach(button => button.disabled = true);
+          return;
+        }
+        const minutes = Math.ceil(left / 60000);
+        label.textContent = 'مهلت باقی‌مانده: ' + Math.floor(minutes / 60).toLocaleString('fa-IR')
+          + ' ساعت و ' + (minutes % 60).toLocaleString('fa-IR') + ' دقیقه';
+        setTimeout(tick, Math.min(60000, left));
+      }
+      tick();
+    }
+  </script>
+  {% if remaining_ms != None %}
+  <script>
+    const remaining = {{ remaining_ms|stringformat:"d" }};
+    const started = performance.now();
+    function revalidate() {
+      if (!document.hidden) location.reload();
+    }
+    if (remaining > 0) {
+      setTimeout(revalidate, remaining);
+      const age = document.getElementById("status-age");
+      function updateAge() {
+        const elapsed = 3600000 - remaining + performance.now() - started;
+        if (elapsed >= 3600000) return;
+        age.textContent = Math.floor(elapsed / 60000).toLocaleString("fa-IR") + " دقیقه پیش";
+        setTimeout(updateAge, 60000 - elapsed % 60000);
+      }
+      if (age) updateAge();
+    }
+    document.addEventListener("visibilitychange", revalidate);
+    window.addEventListener("pageshow", event => { if (event.persisted) revalidate(); });
+  </script>
+  {% endif %}
+{% endif %}
+</body>
+</html>

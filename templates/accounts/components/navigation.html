@@ -1,0 +1,32 @@
+{% url "welcome" as home_url %}
+{% if marketing %}
+  {% url "marketer_dashboard" as home_url %}
+  {% url "wash_enrollment_requests" as messages_url %}
+{% elif admin %}
+  {% url "marketer_requests" as messages_url %}
+{% elif manager %}
+  {% url "admin_dashboard" as home_url %}
+{% elif home_route %}
+  {% url home_route wash_key as home_url %}
+  {% if home_route == "owner_wash_dashboard" %}{% url "admin_requests" wash_key as messages_url %}{% endif %}
+{% elif owner %}
+  {% url "owner_washes" as home_url %}
+  {% if wash.id %}
+    {% url "owner_wash_dashboard" wash.id as home_url %}
+    {% url "admin_requests" wash.id as messages_url %}
+  {% endif %}
+{% endif %}
+{% include "accounts/components/header.html" %}
+<div class="wrap">
+<nav aria-label="منوی اصلی">
+  <div class="who"><span class="badge c0">{% include "accounts/components/icon.html" with name="user" %}</span><div>{% if home_route == "admin_home" %}ادمین کارواش{% elif home_route == "owner_wash_dashboard" %}مدیر اصلی کارواش{% else %}{{ role }}{% endif %}<small>اپ‌کار</small></div></div>
+  <a class="navitem{% if current == 'home' %} current{% endif %}" href="{{ home_url }}">{% include "accounts/components/icon.html" with name="home" %}خانه</a>
+  {% if owner and wash.id or home_route == "owner_wash_dashboard" %}
+    <span class="navitem" aria-disabled="true">{% include "accounts/components/icon.html" with name="users" %}مشتریان</span>
+    <a class="navitem{% if current == 'qr' %} current{% endif %}" href="{% if wash_key %}{% url 'wash_qr' wash_key %}{% else %}{% url 'wash_qr' wash.id %}{% endif %}">{% include "accounts/components/icon.html" with name="qr" %}کد QR</a>
+  {% elif marketing %}
+    <a class="navitem{% if current == 'washes' %} current{% endif %}" href="{% url 'marketer_washes' %}">{% include "accounts/components/icon.html" with name="car" %}کارواش‌ها</a>
+  {% endif %}
+  {% if messages_url %}<a class="navitem{% if current == 'messages' %} current{% endif %}" href="{{ messages_url }}">{% include "accounts/components/icon.html" with name="bell" %}پیام‌ها</a>{% endif %}
+  <a class="navitem" href="{% url 'welcome' %}#account">{% include "accounts/components/icon.html" with name="user" %}حساب من</a>
+</nav>

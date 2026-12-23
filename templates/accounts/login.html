@@ -1,28 +1,22 @@
-{% load static %}
-<!doctype html>
-<html lang="fa" dir="rtl">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ورود به اپ‌کار</title>
-  <link rel="stylesheet" href="{% static 'css/login.css' %}">
-</head>
-<body>
-  <main>
-    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-      <path d="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0"/>
-    </svg>
-    <h1>ورود به اپ‌کار</h1>
+{% extends "accounts/base.html" %}
+{% load static tz %}
+{% block title %}ورود به اپ‌کار{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'css/login.css' %}">{% endblock %}
+{% block shell %}{% include "accounts/components/header.html" with auth_only=True %}<div class="wrap auth-only">{% endblock %}
+{% block content %}
+<div class="auth panel">
+  <span class="badge c0">{% include "accounts/components/icon.html" with name="user" %}</span>
+  <h3 class="section">ورود به اپ‌کار</h3>
     <p>برای ورود یا ثبت‌نام، شماره همراه خود را وارد کنید.</p>
     <form method="post" novalidate>
       {% csrf_token %}
-      {{ form.mobile.label_tag }}
+      <div class="field">{{ form.mobile.label_tag }}
       {{ form.mobile }}
       {% if form.mobile.errors %}
         <p id="id_mobile_error" role="alert">{{ form.mobile.errors.0 }}</p>
       {% endif %}
-      <button type="submit">دریافت کد</button>
+      </div>
+      <button class="btn full" type="submit">دریافت کد</button>
     </form>
-  </main>
-</body>
-</html>
+</div>
+{% endblock %}

@@ -1,21 +1,23 @@
-{% extends "accounts/wash_owner_dashboard.html" %}
+{% extends "accounts/base.html" %}
+{% load static tz %}
 {% block title %}مشتریان در انتظار تأیید{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مدیر اصلی کارواش" current="messages" owner=True %}{% endblock %}
 {% block content %}
-<nav><a href="{% url 'owner_wash_dashboard' wash.id %}">بازگشت به داشبورد</a></nav>
-<header class="banner"><h1>مشتریان در انتظار تأیید</h1><p>{{ wash.name }}</p></header>
-<p class="validity">هر درخواست ثبت‌نام مشتری از زمان ایجاد، ۲۴ ساعت برای بررسی اعتبار دارد. با تأیید ثبت‌نام، اولین مراجعه هم ثبت می‌شود.</p>
+<div class="lead"><a class="icon" href="{% url 'owner_wash_dashboard' wash.id %}" aria-label="بازگشت به داشبورد">{% include "accounts/components/icon.html" with name="back" %}</a><small>مدیر اصلی کارواش</small></div>
+<div class="hero"><div hidden></div><h2>مشتریان در انتظار تأیید</h2><p>{{ wash.name }}</p></div>
+<p class="info">هر درخواست ثبت‌نام مشتری از زمان ایجاد، ۲۴ ساعت برای بررسی اعتبار دارد. با تأیید ثبت‌نام، اولین مراجعه هم ثبت می‌شود.</p>
 {% for item in registrations %}
-  <section class="panel registration">
+  <section class="panel">
     {% url 'customer_review' wash.id item.pk as review %}
-    <h2><a href="{{ review }}">{{ item.full_name }}</a></h2>
+    <h3><a href="{{ review }}">{{ item.full_name }}</a></h3>
     <p><bdi dir="ltr">{{ item.mobile }}</bdi></p>
     <p>زمان ارسال: <bdi dir="ltr">{{ item.submitted_at|date:"Y/m/d H:i" }}</bdi></p>
-    <p class="validity" data-seconds="{{ item.remaining_seconds|stringformat:'d' }}">{{ item.deadline|timeuntil }}</p>
+    <p class="warn" data-seconds="{{ item.remaining_seconds|stringformat:'d' }}">{{ item.deadline|timeuntil }}</p>
     <p>تا تعیین تکلیف این درخواست، مشتری در هیچ کارواشی امکان ثبت درخواست ثبت‌نام یا مراجعه دیگری ندارد.</p>
-    <form method="post" action="{{ review }}" class="actions">
+    <form method="post" action="{{ review }}" class="twocol">
       {% csrf_token %}
-      <button name="decision" value="approve">تأیید</button>
-      <button name="decision" value="reject" class="negative">رد درخواست</button>
+      <button class="btn good" name="decision" value="approve">تأیید</button>
+      <button class="btn outline" name="decision" value="reject">رد درخواست</button>
     </form>
   </section>
 {% empty %}<p class="panel">درخواستی در انتظار بررسی نیست.</p>{% endfor %}

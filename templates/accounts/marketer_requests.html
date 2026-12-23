@@ -1,41 +1,21 @@
-{% load static %}
-<!doctype html>
-<html lang="fa" dir="rtl">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>پیام‌ها | اپ‌کار</title>
-  <link rel="stylesheet" href="{% static 'css/login.css' %}">
-  <style>
-    main { max-width: 480px; background: none; padding: 0; border: 0; box-shadow: none; }
-    a { color: #006e71; display: flex; align-items: center; min-height: 44px; }
-    h2 { font-size: 16px; margin: 20px 0 10px; }
-    .entry { gap: 12px; padding: 14px; margin: 10px 0; background: white; color: inherit;
-             border: 1px solid #dfe8ec; border-radius: 18px; text-decoration: none; }
-    .entry:hover { border-color: #007771; }
-    .entry div { flex: 1; overflow-wrap: anywhere; }
-    .entry svg { margin: 0; flex: none; }
-    .entry span { display: block; color: #486274; }
-    small { color: #006e71; }
-  </style>
-</head>
-<body>
-  <main>
-    <a href="{% url 'welcome' %}">بازگشت</a>
-    <h1>پیام‌ها و درخواست‌ها</h1>
-    <h2>در انتظار بررسی</h2>
+{% extends "accounts/base.html" %}
+{% load static tz %}
+{% block title %}پیام‌ها{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مدیر سامانه" current="messages" admin=True %}{% endblock %}
+{% block content %}
+<div class="lead"><a class="icon" href="{% url 'welcome' %}" aria-label="بازگشت">{% include "accounts/components/icon.html" with name="back" %}</a><small>مدیر سامانه</small></div>
+<h2>پیام‌ها و درخواست‌ها</h2><p class="muted">مدیر سامانه</p>
+    <h3 class="visually-hidden">در انتظار بررسی</h3>
     {% for item in pending %}
       <a class="entry" href="{% url 'marketer_review' item.pk %}">
-        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0"/>
-        </svg>
-        <div><strong>درخواست بازاریابی</strong><span>{{ item.first_name }} {{ item.last_name }}</span></div>
-        <span aria-hidden="true">←</span>
+        <span class="badge c0">{% include "accounts/components/icon.html" with name="user" %}</span>
+        <div><strong>درخواست بازاریابی</strong><small>{{ item.first_name }} {{ item.last_name }}</small></div>
+        {% include "accounts/components/icon.html" with name="left" %}
       </a>
     {% empty %}
       <p>درخواستی در انتظار بررسی نیست.</p>
     {% endfor %}
-    <h2>سوابق بررسی</h2>
+    <h3 class="section">سوابق بررسی</h3>
     {% for item in history %}
       <a class="entry" href="{% url 'marketer_review' item.pk %}">
         <div>{{ item.first_name }} {{ item.last_name }}<span>{{ item.submitted_at|date:"Y/m/d H:i" }}</span></div>
@@ -44,6 +24,4 @@
     {% empty %}
       <p>هنوز درخواستی بررسی نشده است.</p>
     {% endfor %}
-  </main>
-</body>
-</html>
+{% endblock %}

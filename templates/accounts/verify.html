@@ -1,40 +1,34 @@
-{% load static %}
-<!doctype html>
-<html lang="fa" dir="rtl">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>تأیید شماره همراه</title>
-  <link rel="stylesheet" href="{% static 'css/login.css' %}">
-</head>
-<body>
-  <main>
-    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-      <path d="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0"/>
-    </svg>
-    <h1>تأیید شماره همراه</h1>
+{% extends "accounts/base.html" %}
+{% load static tz %}
+{% block title %}تأیید شماره همراه{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'css/login.css' %}">{% endblock %}
+{% block shell %}{% include "accounts/components/header.html" with auth_only=True %}<div class="wrap auth-only">{% endblock %}
+{% block content %}
+<div class="auth panel">
+  <span class="badge c0">{% include "accounts/components/icon.html" with name="user" %}</span>
+  <h3 class="section">تأیید شماره همراه</h3>
     <p>شماره واردشده <bdi dir="ltr">{{ mobile }}</bdi></p>
     {% if preview %}
-      <p role="status">{{ preview }}</p>
+      <p class="info" role="status">{{ preview }}</p>
       <p>کد آزمایشی است و مالکیت شماره را ثابت نمی‌کند.</p>
     {% endif %}
-    {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+    {% if notice %}<p class="info" role="status">{{ notice }}</p>{% endif %}
     <form method="post" action="/" novalidate>
       {% csrf_token %}
       <input type="hidden" name="number" value="{{ number }}">
-      <label for="code">کد تأیید</label>
+      <div class="field"><label class="formlabel" for="code">کد تأیید</label>
       <input id="code" name="code" type="text" dir="ltr" inputmode="numeric"
              autocomplete="one-time-code" placeholder="– – – – –" required
              {% if form.code.errors %}aria-invalid="true" aria-describedby="code-error"{% endif %}>
       {% if form.code.errors %}
         <p id="code-error" role="alert">{{ form.code.errors.0 }}</p>
       {% elif valid %}
-        <p role="status">کد درست است. ورود انجام نشده است.</p>
+        <p class="info" role="status">کد درست است. ورود انجام نشده است.</p>
       {% endif %}
-      <button type="submit" name="stage" value="verify">تأیید و ادامه</button>
-      <button type="submit" name="stage" value="resend" class="secondary">ارسال مجدد کد</button>
-      <button type="submit" name="stage" value="edit" class="secondary">ویرایش شماره</button>
+      </div>
+      <button class="btn full" type="submit" name="stage" value="verify">تأیید و ادامه</button>
+      <button class="btn full secondary" type="submit" name="stage" value="resend">ارسال مجدد کد</button>
+      <button class="btn full secondary" type="submit" name="stage" value="edit">ویرایش شماره</button>
     </form>
-  </main>
-</body>
-</html>
+</div>
+{% endblock %}

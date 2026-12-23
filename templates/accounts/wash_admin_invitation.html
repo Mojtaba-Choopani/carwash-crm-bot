@@ -1,19 +1,19 @@
-{% extends "accounts/wash_owner_dashboard.html" %}
+{% extends "accounts/base.html" %}
+{% load static tz %}
 {% block title %}دعوت مدیر{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مدیر اصلی کارواش" current="" owner=True %}{% endblock %}
 {% block content %}
-<nav aria-label="ناوبری">
-  <a href="{% url 'owner_wash_dashboard' wash.id %}">بازگشت به داشبورد</a>
-</nav>
-<header class="banner">
-  <h1>دعوت مدیر</h1>
+<div class="lead"><a class="icon" href="{% url 'owner_wash_dashboard' wash.id %}" aria-label="بازگشت به داشبورد">{% include "accounts/components/icon.html" with name="back" %}</a><small>مدیر اصلی کارواش</small></div>
+<div class="hero"><div hidden></div>
+  <h2>دعوت مدیر</h2>
   <p>{{ wash.name }}</p>
-</header>
+</div>
 <section class="panel">
   {% if link %}
     <label for="invite">لینک دعوت مدیر این کارواش</label>
     <textarea id="invite" dir="ltr" readonly rows="3">{{ link }}</textarea>
-    <button id="copy" type="button">کپی لینک</button>
-    <button class="secondary" id="share" type="button" hidden>اشتراک‌گذاری لینک</button>
+    <button class="btn full" id="copy" type="button">کپی لینک</button>
+    <button class="btn full secondary" id="share" type="button" hidden>اشتراک‌گذاری لینک</button>
     <p role="status" id="result" aria-live="polite"></p>
     <script>
       const field = document.getElementById("invite");
@@ -39,7 +39,7 @@
       }
     </script>
   {% else %}
-    <p role="alert">ساخت لینک دعوت در حال حاضر امکان‌پذیر نیست.</p>
+    <p class="error" role="alert">ساخت لینک دعوت در حال حاضر امکان‌پذیر نیست.</p>
   {% endif %}
 </section>
 {% endblock %}

@@ -1,41 +1,37 @@
-{% extends "accounts/wash_owner_dashboard.html" %}
+{% extends "accounts/base.html" %}
+{% load static tz %}
 {% block title %}لیست مدیران{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مدیر اصلی کارواش" current="" owner=True %}{% endblock %}
 {% block content %}
-<nav aria-label="ناوبری">
-  <a href="{% url 'owner_wash_dashboard' wash.id %}">بازگشت به داشبورد</a>
-</nav>
-<header class="banner">
-  <h1>لیست مدیران</h1>
+<div class="lead"><a class="icon" href="{% url 'owner_wash_dashboard' wash.id %}" aria-label="بازگشت به داشبورد">{% include "accounts/components/icon.html" with name="back" %}</a><small>مدیر اصلی کارواش</small></div>
+<div class="hero"><div hidden></div>
+  <h2>لیست مدیران</h2>
   <p>{{ wash.name }}</p>
-</header>
-<section class="panel">
-  <dl>
+</div>
+<div class="stats">
     {% with digits="۰۱۲۳۴۵۶۷۸۹" %}
-      <div>
-        <dt>مدیران فعال همین کارواش</dt>
-        <dd style="color: #107952; font-size: 24px; font-weight: 700;">{% for digit in active|stringformat:"d" %}{% with end=digit|add:"1" %}{{ digits|slice:end|last }}{% endwith %}{% endfor %}</dd>
+      <div class="stat">
+        <b style="color: #107952; font-size: 24px; font-weight: 700;">{% for digit in active|stringformat:"d" %}{% with end=digit|add:"1" %}{{ digits|slice:end|last }}{% endwith %}{% endfor %}</b><small>مدیران فعال همین کارواش</small>
       </div>
-      <div>
-        <dt>مدیران غیرفعال همین کارواش</dt>
-        <dd style="color: #152f44; font-size: 24px; font-weight: 700;">{% for digit in inactive|stringformat:"d" %}{% with end=digit|add:"1" %}{{ digits|slice:end|last }}{% endwith %}{% endfor %}</dd>
+      <div class="stat">
+        <b style="color: #152f44; font-size: 24px; font-weight: 700;">{% for digit in inactive|stringformat:"d" %}{% with end=digit|add:"1" %}{{ digits|slice:end|last }}{% endwith %}{% endfor %}</b><small>مدیران غیرفعال همین کارواش</small>
       </div>
     {% endwith %}
-  </dl>
-</section>
+</div>
 {% for member in members %}
   <section class="panel">
-    <h2>{{ member.application.full_name }}</h2>
+    <b>{{ member.application.full_name }}</b>
     <form method="post" action="{% url 'admin_status' wash.id member.pk %}">
       {% csrf_token %}
       {% if member.is_active %}
-        <p role="status">● فعال</p>
-        <button class="negative" name="state" value="deactivate">غیرفعال‌سازی</button>
+        <div style="color:var(--green)" role="status">● فعال</div>
+        <button class="btn full danger" name="state" value="deactivate">غیرفعال‌سازی</button>
       {% else %}
-        <p>● غیرفعال</p>
-        <button name="state" value="activate">فعال‌سازی</button>
+        <div class="muted">● غیرفعال</div>
+        <button class="btn full good" name="state" value="activate">فعال‌سازی</button>
       {% endif %}
     </form>
   </section>
 {% empty %}<p class="panel">هنوز مدیری برای این کارواش ثبت نشده است.</p>{% endfor %}
-<nav><a href="{% url 'admin_invitation' wash.id %}">دعوت مدیر</a></nav>
+<div class="extra"><a href="{% url 'admin_invitation' wash.id %}">دعوت مدیر</a></div>
 {% endblock %}

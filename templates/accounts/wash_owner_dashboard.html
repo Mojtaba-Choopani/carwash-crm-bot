@@ -1,106 +1,45 @@
-{% load static %}
-<!doctype html>
-<html lang="fa" dir="rtl">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}داشبورد مالک کارواش{% endblock %} | اپ‌کار</title>
-  <link rel="stylesheet" href="{% static 'css/login.css' %}">
-  <style>
-    main { width: 100%; max-width: 480px; padding: 0; background: none; border: 0; box-shadow: none; }
-    nav { display: flex; flex-wrap: wrap; column-gap: 20px; }
-    a { color: #006e71; }
-    nav a, .wash-list a { display: inline-flex; min-height: 44px; align-items: center; }
-    h1 { margin: 0; font-size: 24px; overflow-wrap: anywhere; }
-    h2 { margin: 0 0 8px; font-size: 17px; }
-    p { margin: 0; color: #486274; }
-    .banner { margin-bottom: 12px; padding: 18px; border-radius: 20px;
-              background: linear-gradient(112deg, #096c78, #10354f 80%); color: white; }
-    .banner h1 { color: inherit; }
-    .banner p { margin-top: 4px; color: #dbf6f7; overflow-wrap: anywhere; }
-    .panel, .tile { padding: 12px 14px; background: white; border: 1px solid #dfe8ec; border-radius: 16px; }
-    .panel, section { margin-bottom: 12px; }
-    dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0; }
-    dt, .tile strong { font-weight: 700; }
-    dd { margin: 2px 0 0; color: #486274; }
-    .tiles, .wash-list { list-style: none; padding: 0; margin: 0; }
-    .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-    .tile small { display: block; margin-top: 4px; color: #486274; }
-    .wash-list li + li { border-top: 1px solid #dfe8ec; }
-    .wash-list a { width: 100%; overflow-wrap: anywhere; }
-    main { overflow-wrap: anywhere; }
-    .tile a, .panel a { display: flex; align-items: center; min-height: 44px; }
-    .actions { display: flex; gap: 10px; }
-    .negative { background: #ffedef; color: #a52f36; }
-    .registration { padding: 10px 0; border-top: 1px solid #dfe8ec; }
-    .registration time, .registration bdi { display: inline-block; }
-    .registration a { flex-wrap: wrap; gap: 6px; }
-    .confirmed { color: #16865a; }
-    .registration button { min-height: 44px; }
-    .registration button.negative { background: white; border: 1px solid currentColor; }
-    textarea { width: 100%; padding: 10px; font: inherit; border: 1px solid #cddce4;
-               border-radius: 10px; resize: vertical; overflow-wrap: anywhere; }
-    .panel label { margin-top: 12px; }
-    .panel input[type=text] { text-align: right; }
-    .status-link { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px;
-                   border-radius: 12px; background: white; color: #006e71; font-weight: bold; }
-    .status-card { text-align: right; border: 2px solid transparent; border-radius: 16px; padding: 12px 16px; }
-    .status-card[aria-pressed=true] { border-color: currentColor; }
-    .status-card b { font-size: 17px; }
-    .status-card span { display: block; color: #152f44; font-size: 13px; font-weight: normal; }
-    .wash-state { padding: 11px; margin: 10px 0; border-radius: 9px; color: #152f44; }
-    .wash-state p { color: #152f44; }
-    .wash-state b { font-size: 19px; }
-    .validity { margin: 14px 0; padding: 12px; color: #78500b; background: #fff6e3; border-radius: 12px; }
-  </style>
-</head>
-<body>
-  <main>
-    {% block content %}
-    <nav aria-label="ناوبری داشبورد">
-      <a href="{% url 'welcome' %}">صفحهٔ خوشامدگویی</a>
-      {% if has_other_washes %}<a href="{% url 'owner_washes' %}">انتخاب کارواش دیگر</a>{% endif %}
-    </nav>
-    {% if wash %}
-      <header class="banner">
-        <h1>{{ wash.name }}</h1>
-        <p>مدیر کارواش {{ wash.manager_first_name }} {{ wash.manager_last_name }}</p>
-        <p>تعداد مشتریان ثبت‌نام‌شده: {{ customer_count }}</p>
-      </header>
-      <section class="panel" aria-labelledby="status-heading">
-        <h2 id="status-heading">وضعیت فعلی کارواش</h2>
-        <div class="wash-state" style="background: {{ appearance.2 }}">
-          <b style="color: {{ appearance.1 }}">● {% if report %}{{ report.get_status_display }}{% else %}اعلام نشده{% endif %}</b>
-          <p>زمان انتظار مشتری: {{ appearance.0 }}</p>
-        </div>
-        <a class="status-link" href="{% url 'wash_status' wash.id %}">اعلام وضعیت</a>
-      </section>
-      <section class="panel" aria-labelledby="survey-heading">
-        <h2 id="survey-heading">خلاصهٔ نظرسنجی</h2>
-        <dl>
-          <div><dt>میانگین امتیاز</dt><dd>هنوز در دسترس نیست</dd></div>
-          <div><dt>تعداد شرکت‌کنندگان</dt><dd>هنوز در دسترس نیست</dd></div>
-        </dl>
-      </section>
-      <section aria-labelledby="shortcuts-heading">
-        <h2 id="shortcuts-heading">دسترسی سریع</h2>
-        <ul class="tiles">
-          <li class="tile"><strong>مدیریت مشتریان</strong><small>هنوز در دسترس نیست</small></li>
-          <li class="tile"><a href="{% url 'wash_qr' wash.id %}"><span><strong>کد QR کارواش</strong><small>ثبت‌نام و ثبت مراجعه</small></span></a></li>
-          <li class="tile"><a href="{% url 'customer_requests' wash.id %}">در انتظار تأیید ({{ registrations|length }})</a></li>
-          <li class="tile"><a href="{% url 'admin_list' wash.id %}"><strong>مدیران کارواش</strong></a></li>
-          <li class="tile"><a href="{% url 'admin_invitation' wash.id %}"><strong>دعوت مدیر</strong></a></li>
-          <li class="tile"><a href="{% url 'admin_requests' wash.id %}"><strong>پیام‌ها</strong></a></li>
-        </ul>
-      </section>
-      <section class="panel" aria-labelledby="requests-heading">
-        <h2 id="requests-heading">درخواست‌های ثبت‌نام در انتظار تأیید</h2>
-        {% for item in registrations %}
-          <div class="registration"><a href="{% url 'customer_review' wash.id item.pk %}">{{ item.full_name }}</a>
-            <p data-seconds="{{ item.remaining_seconds|stringformat:'d' }}">مهلت باقی‌مانده: {{ item.deadline|timeuntil }}</p>
-          </div>
-        {% empty %}<p>درخواستی در انتظار بررسی نیست.</p>{% endfor %}
-      </section>
+{% extends "accounts/base.html" %}
+{% load static tz %}
+{% block title %}داشبورد مالک کارواش{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مدیر اصلی کارواش" current="home" owner=True %}{% endblock %}
+{% block width %}{% if wash %}wide{% endif %}{% endblock %}
+{% block content %}
+{% if wash %}
+<div class="lead">
+  <div><h1>{{ wash.name }}</h1><small>{{ wash.manager_first_name }} {{ wash.manager_last_name }}، خوش آمدید</small></div>
+  {% if has_other_washes %}<a href="{% url 'owner_washes' %}">انتخاب کارواش دیگر</a>{% endif %}
+</div>
+<div class="banner">
+  {% include "accounts/components/illustration.html" %}
+  <small>وضعیت فعلی کارواش</small>
+  <h2>{% if report %}● {{ report.get_status_display }}{% else %}اعلام نشده{% endif %}</h2>
+  <p><span class="visually-hidden">زمان انتظار مشتری: </span>{{ appearance.0 }}</p>
+  <a class="report-link" href="{% url 'wash_status' wash.id %}">اعلام وضعیت</a>
+</div>
+<h3 class="section">دسترسی سریع</h3>
+<div class="grid">
+  {% include "accounts/components/card.html" with layout="tile" icon="users" label="مدیریت مشتریان" description="گروه‌ها و ارسال پیام" tone="0" href="" only %}
+  {% url "wash_qr" wash.id as destination %}
+{% include "accounts/components/card.html" with layout="tile" icon="qr" label="کد QR کارواش" description="ثبت‌نام و ثبت مراجعه" tone="1" href=destination only %}
+  {% url "customer_requests" wash.id as destination %}
+  <a class="tile" href="{{ destination }}">
+    <span class="badge c2">{% include "accounts/components/icon.html" with name="clock" %}</span>
+    <div><b>در انتظار تأیید</b><small>{% if registrations %}{{ registrations|length }} درخواست ثبت‌نام{% else %}درخواستی ندارید{% endif %}</small></div>
+    {% include "accounts/components/icon.html" with name="left" %}
+  </a>
+  {% url "admin_list" wash.id as destination %}
+{% include "accounts/components/card.html" with layout="tile" icon="shield" label="مدیران کارواش" description="مدیریت دسترسی‌ها" tone="3" href=destination only %}
+  {% url "admin_invitation" wash.id as destination %}
+{% include "accounts/components/card.html" with layout="tile" icon="link" label="دعوت مدیر" description="اشتراک‌گذاری لینک" tone="0" href=destination only %}
+  {% url "admin_requests" wash.id as destination %}
+{% include "accounts/components/card.html" with layout="tile" icon="mail" label="پیام‌ها" description="درخواست‌ها و اعلان‌ها" tone="1" href=destination only %}
+</div>
+      <h3 class="section" id="requests-heading">درخواست‌های ثبت‌نام در انتظار تأیید</h3>
+{% for item in registrations %}
+  {% url "customer_review" wash.id item.pk as target %}
+  {% include "accounts/components/card.html" with icon="user" label=item.full_name tone=1 seconds=item.remaining_seconds description=item.deadline|timeuntil href=target only %}
+{% empty %}<p>درخواستی در انتظار بررسی نیست.</p>{% endfor %}
+<p class="extra">تعداد مشتریان ثبت‌نام‌شده: {{ customer_count }} · مدیریت مشتریان هنوز در دسترس نیست</p>
       <section class="panel">
         <h2>درخواست‌های ثبت مراجعه</h2>
         {% for item in visits %}
@@ -110,58 +49,23 @@
           </div>
         {% empty %}<p>درخواست مراجعه‌ای در انتظار بررسی نیست.</p>{% endfor %}
       </section>
-      {% if preview_scan %}<nav><a href="{{ preview_scan }}">پیوند اسکن آزمایشی برای مرورگر دیگر</a></nav>{% endif %}
+            <section class="panel" aria-labelledby="survey-heading">
+        <h2 id="survey-heading">خلاصهٔ نظرسنجی</h2>
+        <dl>
+          <div><dt>میانگین امتیاز</dt><dd>هنوز در دسترس نیست</dd></div>
+          <div><dt>تعداد شرکت‌کنندگان</dt><dd>هنوز در دسترس نیست</dd></div>
+        </dl>
+      </section>
+<div class="extra"><a href="{% url "welcome" %}">صفحهٔ خوشامدگویی</a></div>
+      {% if preview_scan %}<div class="extra"><a href="{{ preview_scan }}">پیوند اسکن آزمایشی برای مرورگر دیگر</a></div>{% endif %}
     {% else %}
       <section class="panel" aria-labelledby="choose-wash">
         <h1 id="choose-wash">انتخاب کارواش</h1>
-        <ul class="wash-list">
+        <ul class="stack wash-list">
           {% for choice in washes %}
             <li><a href="{% url 'owner_wash_dashboard' pk=choice.id %}">{{ choice.name }}</a></li>
           {% endfor %}
         </ul>
       </section>
     {% endif %}
-    {% endblock %}
-  </main>
-  <script>
-    for (const label of document.querySelectorAll('[data-seconds]')) {
-      const end = performance.now() + Number(label.dataset.seconds) * 1000;
-      function tick() {
-        const left = end - performance.now();
-        if (left <= 0) {
-          label.textContent = 'مهلت پایان یافت.';
-          label.closest('section')?.querySelectorAll('button').forEach(button => button.disabled = true);
-          return;
-        }
-        const minutes = Math.ceil(left / 60000);
-        label.textContent = 'مهلت باقی‌مانده: ' + Math.floor(minutes / 60).toLocaleString('fa-IR')
-          + ' ساعت و ' + (minutes % 60).toLocaleString('fa-IR') + ' دقیقه';
-        setTimeout(tick, Math.min(60000, left));
-      }
-      tick();
-    }
-  </script>
-  {% if remaining_ms != None %}
-  <script>
-    const remaining = {{ remaining_ms|stringformat:"d" }};
-    const started = performance.now();
-    function revalidate() {
-      if (!document.hidden) location.reload();
-    }
-    if (remaining > 0) {
-      setTimeout(revalidate, remaining);
-      const age = document.getElementById("status-age");
-      function updateAge() {
-        const elapsed = 3600000 - remaining + performance.now() - started;
-        if (elapsed >= 3600000) return;
-        age.textContent = Math.floor(elapsed / 60000).toLocaleString("fa-IR") + " دقیقه پیش";
-        setTimeout(updateAge, 60000 - elapsed % 60000);
-      }
-      if (age) updateAge();
-    }
-    document.addEventListener("visibilitychange", revalidate);
-    window.addEventListener("pageshow", event => { if (event.persisted) revalidate(); });
-  </script>
-  {% endif %}
-</body>
-</html>
+{% endblock %}

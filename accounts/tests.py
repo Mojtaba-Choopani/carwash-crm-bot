@@ -274,13 +274,13 @@ class MarketerDashboardTests(SimpleTestCase):
         request.user = User(pk=1, is_active=True)
         filter_roles.return_value.exists.return_value = True
         response = marketer_dashboard(request)
-        for text in ('lang="fa" dir="rtl"', "max-width: 480px", "پنل بازاریابی",
+        for text in ('lang="fa" dir="rtl"', 'class="wrap"', "پنل بازاریابی",
                      "کارواش‌های ثبت‌شده", "دعوت کارواش", "درخواست‌های عضویت"):
             self.assertContains(response, text)
         self.assertContains(response, "هنوز در دسترس نیست", count=1)
         self.assertContains(response, 'href="/welcome/"', count=1)
-        self.assertContains(response, 'href="/marketer/enrollments/"', count=1)
-        self.assertContains(response, 'href="/marketer/washes/"', count=1)
+        self.assertContains(response, 'href="/marketer/enrollments/"', count=3)
+        self.assertContains(response, 'href="/marketer/washes/"', count=2)
         self.assertNotContains(response, "<form")
         self.assertIn("no-store", response.headers["Cache-Control"])
         filter_roles.assert_called_once_with(user_id=1, user__is_active=True, is_active=True)
@@ -696,7 +696,7 @@ class MarketerReviewTests(TestCase):
         Marketer.objects.filter(user=self.applicant).update(is_active=True)
         landing = manager.get(path)
         self.assertContains(landing, 'lang="fa" dir="rtl"')
-        self.assertContains(landing, "max-width: 480px")
+        self.assertContains(landing, 'class="wrap"')
         self.assertContains(landing, "<form")
         self.assertContains(landing, f'value="{self.admin.mobile}" readonly')
         self.assertNotContains(landing, 'name="mobile"')
@@ -1013,7 +1013,7 @@ class WashEnrollmentReviewTests(TestCase):
         empty = self.client.get(self.wash_list)
         self.assertContains(empty, "هنوز کارواشی برای شما ثبت نشده است.")
         self.assertContains(empty, 'lang="fa" dir="rtl"')
-        self.assertContains(empty, "max-width: 480px")
+        self.assertContains(empty, 'class="wrap"')
         self.assertRedirects(self.client.post(self.path, {"decision": "approve"}), self.path)
         wash = CarWash.objects.get(enrollment=self.enrollment)
         self.assertContains(self.client.get(self.wash_list), wash.name)
@@ -1030,7 +1030,7 @@ class WashEnrollmentReviewTests(TestCase):
         editor = self.sign_in(self.marketer.user, enforce_csrf_checks=True)
         form = editor.get(path)
         self.assertContains(form, 'lang="fa" dir="rtl"')
-        self.assertContains(form, "max-width: 480px")
+        self.assertContains(form, 'class="wrap"')
         self.assertContains(form, self.enrollment.mobile)
         self.assertEqual(editor.post(path, self.edit_data).status_code, 403)
         response = editor.post(path, self.edit_data, HTTP_X_CSRFTOKEN=editor.cookies["csrftoken"].value)
@@ -1108,13 +1108,24 @@ class WashOwnerDashboardTests(TestCase):
         self.assertRedirects(response, dashboard, fetch_redirect_response=False)
         self.assertIn("no-store", response.headers["Cache-Control"])
         for label in (
-            self.wash.name, "سارا حسینی", 'lang="fa" dir="rtl"', "max-width: 480px",
+            self.wash.name, "سارا حسینی", 'lang="fa" dir="rtl"', 'class="wide"',
             "وضعیت فعلی کارواش", "زمان انتظار مشتری", "میانگین امتیاز", "تعداد شرکت‌کنندگان",
             "درخواست‌های ثبت‌نام در انتظار تأیید", "اعلام نشده", "وضعیت معتبر در دسترس نیست",
             "مدیریت مشتریان", "کد QR کارواش", "در انتظار تأیید", "مدیران کارواش", "دعوت مدیر", "پیام‌ها",
         ):
             self.assertContains(response, label)
         self.assertContains(response, "هنوز در دسترس نیست", count=3)
+        html = response.content.decode().split("<main", 1)[1]
+        self.assertContains(response, 'class="tile"', count=6)
+        self.assertContains(response, 'class="art"')
+        positions = [html.index('class="' + name + '"') for name in ("lead", "banner", "art", "grid")]
+        self.assertEqual(positions, sorted(positions))
+        cards = html.split('class="tile"')[1:]
+        labels = ["مدیریت مشتریان", "کد QR کارواش", "در انتظار تأیید", "مدیران کارواش", "دعوت مدیر", "پیام‌ها"]
+        for card, label in zip(cards, labels):
+            self.assertIn(label, card)
+            self.assertIn('<span class="badge', card)
+            self.assertIn('<path d="M', card)
         self.assertContains(response, reverse("customer_requests", args=[self.wash.pk]))
         for route in ("admin_list", "admin_invitation", "admin_requests", "wash_status", "wash_qr"):
             self.assertContains(response, 'href="{}"'.format(reverse(route, args=[self.wash.pk])))

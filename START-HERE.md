@@ -56,3 +56,5 @@ powershell.exe -NoProfile -File "$env:LOCALAPPDATA\AppCarwash\Start-Preview.ps1"
 نتیجه را با شناسهٔ نسخه و PASS یا FAIL اعلام کن. در صورت خطا، گام، انتظار و نتیجهٔ واقعی را بنویس. پذیرش دستی و مجوز انتشار طبق `AGENTS.md` مستقل‌اند.
 
 [محیط Python در VS Code](https://code.visualstudio.com/docs/python/environments) · [پایگاه داده در Django](https://docs.djangoproject.com/en/5.2/ref/databases/) · [مدل کاربر](https://docs.djangoproject.com/en/5.2/topics/auth/customizing/) · [psql](https://www.postgresql.org/docs/current/app-psql.html)
+
+برای ارزیابی ظاهر و واکنش‌گرایی، قواعد تطابق با مرجع در AGENTS.md را جداگانه بررسی کنید.

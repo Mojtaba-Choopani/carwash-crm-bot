@@ -1,28 +1,26 @@
-{% extends "accounts/wash_owner_dashboard.html" %}
+{% extends "accounts/base.html" %}
+{% load static tz %}
 {% block title %}اعلام وضعیت کارواش{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مدیر اصلی کارواش" current="" owner=True %}{% endblock %}
 {% block content %}
-<nav aria-label="ناوبری">
-  <a href="{% url 'owner_wash_dashboard' wash.id %}">بازگشت به داشبورد</a>
-</nav>
-<header class="banner">
-  <h1>اعلام وضعیت کارواش</h1>
+<div class="lead"><a class="icon" href="{% url 'owner_wash_dashboard' wash.id %}" aria-label="بازگشت به داشبورد">{% include "accounts/components/icon.html" with name="back" %}</a><small>مدیر اصلی کارواش</small></div>
+<div class="hero"><div hidden></div>
+  <h2>اعلام وضعیت کارواش</h2>
   <p>{{ wash.name }}</p>
-</header>
-<form method="post" aria-labelledby="status-prompt">
-  {% csrf_token %}
+</div>
+
   <p id="status-prompt">لطفاً وضعیت فعلی کارواش را انتخاب بفرمائید.</p>
   {% for option, style in options.items %}
-    <button class="status-card" type="submit" name="status" value="{{ option.value }}"
+    <button form="status-options" class="status-card" type="submit" name="status" value="{{ option.value }}"
             aria-pressed="{% if report.status == option.value %}true{% else %}false{% endif %}"
             style="color: {{ style.1 }}; background: {{ style.2 }}">
       <b>● {{ option.label }}</b>
       <span>{{ style.0 }}</span>
     </button>
   {% endfor %}
-</form>
-<p class="validity">◷ دقت بفرمائید اعتبار این اعلام وضعیت یک ساعت است.</p>
+<p class="warn">◷ دقت بفرمائید اعتبار این اعلام وضعیت یک ساعت است.</p>
 <section class="panel" aria-label="وضعیت فعلی کارواش">
-  {% if report %}<p role="status">وضعیت ثبت شد.</p>{% endif %}
+  {% if report %}<p class="info" role="status">وضعیت ثبت شد.</p>{% endif %}
   <div class="wash-state" style="background: {{ appearance.2 }}">
     <b style="color: {{ appearance.1 }}">● {% if report %}{{ report.get_status_display }}{% else %}وضعیت اعلام نشده است{% endif %}</b>
     <p>{{ appearance.0 }}</p>
@@ -30,4 +28,5 @@
   </div>
   {% if report %}<p>مدت اعتبار اولیه: ۱ ساعت</p>{% endif %}
 </section>
+<form id="status-options" method="post" aria-labelledby="status-prompt">{% csrf_token %}</form>
 {% endblock %}

@@ -1,56 +1,63 @@
-{% extends "accounts/wash_owner_dashboard.html" %}
-{% load tz %}
+{% extends "accounts/base.html" %}
+{% load static tz %}
 {% block title %}اسکن کد QR کارواش{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مشتری" current="" %}{% endblock %}
 {% block content %}
-<header class="banner">
-  <h1>{% if member or last.kind == "Visit" %}ثبت مراجعه در {{ wash.name }}{% elif wash %}ثبت‌نام در {{ wash.name }}{% else %}اسکن کد QR کارواش{% endif %}</h1>
+<div class="lead"><a class="icon" href="{% url 'welcome' %}" aria-label="بازگشت">{% include "accounts/components/icon.html" with name="back" %}</a><small>مشتری</small></div>
+{% if not member and last.kind != "Visit" %}<div class="hero"><div hidden></div>
+  <h2>{% if member or last.kind == "Visit" %}ثبت مراجعه در {{ wash.name }}{% elif wash %}ثبت‌نام در {{ wash.name }}{% else %}اسکن کد QR کارواش{% endif %}</h2>
   {% if form %}<p>جهت تکمیل ثبت‌نام و اطلاع‌رسانی‌های کارواش شامل طرح‌های تخفیف و وضعیت خدمت‌رسانی کارواش، لطفاً اطلاعات زیر را وارد نمایید.</p>{% endif %}
-</header>
+</div>
+{% endif %}
+{% if form %}<p class="warn">پس از اسکن QR Code، یک ساعت فرصت دارید فرم ثبت‌نام را تکمیل و ارسال کنید. در صورت پایان این زمان، باید QR Code را مجدداً اسکن کنید.</p>{% endif %}
 <section class="panel">
   {% if wash %}
-    <h2>{% if member or last.kind == "Visit" %}ثبت مراجعه{% else %}فرم ثبت‌نام مشتری{% endif %}</h2>
+    <h3>{% if member or last.kind == "Visit" %}ثبت مراجعه{% else %}فرم ثبت‌نام مشتری{% endif %}</h3><div class="divider"></div>
     {% if last.effective_status == 'Approved' %}
-      <p class="confirmed" role="status">{% if last.kind == "Visit" %}مراجعه تأیید شد.{% else %}عضویت و اولین مراجعه تأیید شد.{% endif %}</p>
+      <p class="success" role="status">{% if last.kind == "Visit" %}مراجعه تأیید شد.{% else %}عضویت و اولین مراجعه تأیید شد.{% endif %}</p>
     {% elif last.effective_status == 'Rejected' %}
-      <p role="status" class="negative">درخواست رد شد.</p>
+      <p role="status" class="error">درخواست رد شد.</p>
     {% elif last.effective_status == 'Expired' %}
-      <p role="alert" class="negative">مهلت درخواست تمام شد. لطفاً کد کارواش را مجدداً اسکن کنید.</p>
+      <p role="alert" class="error">مهلت درخواست تمام شد. لطفاً کد کارواش را مجدداً اسکن کنید.</p>
     {% elif last.effective_status == 'Pending' %}
-      <p class="confirmed" role="status">درخواست {% if last.kind == "Visit" %}مراجعه{% else %}ثبت‌نام{% endif %} شما ارسال شده و تا تعیین تکلیف مدیران در وضعیت انتظار است. مهلت تعیین تکلیف ۲۴ ساعت از زمان ارسال است. در این مدت در هیچ کارواشی امکان ثبت درخواست جدید ندارید.</p>
+      <p class="success" role="status">درخواست {% if last.kind == "Visit" %}مراجعه{% else %}ثبت‌نام{% endif %} شما ارسال شده و تا تعیین تکلیف مدیران در وضعیت انتظار است. مهلت تعیین تکلیف ۲۴ ساعت از زمان ارسال است. در این مدت در هیچ کارواشی امکان ثبت درخواست جدید ندارید.</p>
       <p data-seconds="{{ last.remaining_seconds|stringformat:'d' }}">{{ last.deadline|timeuntil }}</p>
     {% endif %}
     {% if member and not blocked %}
       <p>شما عضو این کارواش هستید.</p>
       {% if waiting %}
-        <p class="validity">از آخرین مراجعهٔ تأییدشده باید ۲۴ ساعت بگذرد. زمان مجاز بعدی (تهران): <bdi dir="ltr">{{ next_visit|timezone:"Asia/Tehran"|date:"Y/m/d H:i:s" }}</bdi></p>
+        <p class="warn">از آخرین مراجعهٔ تأییدشده باید ۲۴ ساعت بگذرد. زمان مجاز بعدی (تهران): <bdi dir="ltr">{{ next_visit|timezone:"Asia/Tehran"|date:"Y/m/d H:i:s" }}</bdi></p>
       {% else %}
         <p>درخواست ثبت مراجعه به <b>{{ wash.name }}</b>:</p>
-        <p class="validity">از زمان اسکن QR Code، یک ساعت فرصت دارید درخواست مراجعه را ارسال کنید. پس از پایان این زمان باید QR Code را مجدداً اسکن کنید.</p>
+        <p class="warn">از زمان اسکن QR Code، یک ساعت فرصت دارید درخواست مراجعه را ارسال کنید. پس از پایان این زمان باید QR Code را مجدداً اسکن کنید.</p>
         <p data-seconds="{{ scan_seconds|stringformat:'d' }}"></p>
-        <p>پس از ارسال، مدیران ۲۴ ساعت برای تصمیم فرصت دارند. تا تعیین تکلیف یا انقضا، در هیچ کارواشی امکان ثبت درخواست دیگری ندارید.</p>
-        <p class="validity">این محدودیت مستقل از فاصلهٔ ۲۴ ساعته بین مراجعات همین کارواش است.</p>
-        <form method="post" class="registration actions">
-          {% csrf_token %}
-          <button name="action" value="visit">ثبت مراجعه</button>
-          <button name="action" value="cancel" class="negative">انصراف</button>
-        </form>
+        <p class="info">پس از ارسال، مدیران ۲۴ ساعت برای تصمیم فرصت دارند. تا تعیین تکلیف یا انقضا، در هیچ کارواشی امکان ثبت درخواست دیگری ندارید.</p>
+        <p class="warn">این محدودیت مستقل از فاصلهٔ ۲۴ ساعته بین مراجعات همین کارواش است.</p>
+
       {% endif %}
     {% elif blocked and last.effective_status != 'Pending' %}
-      <p role="alert" class="negative">درخواست قبلی شما هنوز در انتظار تعیین تکلیف است. تا تأیید، رد یا انقضای آن، امکان ثبت درخواست ثبت‌نام یا مراجعه در هیچ کارواشی را ندارید.</p>
+      <p role="alert" class="error">درخواست قبلی شما هنوز در انتظار تعیین تکلیف است. تا تأیید، رد یا انقضای آن، امکان ثبت درخواست ثبت‌نام یا مراجعه در هیچ کارواشی را ندارید.</p>
     {% elif closed and last.effective_status == 'Rejected' %}
       <p>برای درخواست دوباره کد کارواش را اسکن کنید.</p>
     {% elif form %}
-      <p class="validity">پس از اسکن QR Code، یک ساعت فرصت دارید فرم ثبت‌نام را تکمیل و ارسال کنید. در صورت پایان این زمان، باید QR Code را مجدداً اسکن کنید.</p>
+
       <p data-seconds="{{ scan_seconds|stringformat:'d' }}"></p>
       <form method="post" class="registration">
         {% csrf_token %}
         {{ form.as_p }}
-        <button type="submit">تکمیل ثبت‌نام</button>
+        <button class="btn full" type="submit">تکمیل ثبت‌نام</button>
       </form>
     {% endif %}
   {% else %}
-    <p role="alert">نشست QR معتبر نیست؛ لطفاً کد کارواش را مجدداً اسکن کنید.</p>
+    <p class="error" role="alert">نشست QR معتبر نیست؛ لطفاً کد کارواش را مجدداً اسکن کنید.</p>
   {% endif %}
 </section>
-<nav aria-label="ناوبری"><a href="{% url 'login' %}">بازگشت به صفحهٔ اصلی</a></nav>
+{% if member and not blocked and not waiting %}
+<form method="post" class="registration">
+          {% csrf_token %}
+          <button class="btn full" name="action" value="visit">ثبت مراجعه</button>
+          <button class="btn full outline" name="action" value="cancel">انصراف</button>
+        </form>
+{% endif %}
+<div class="extra"><a href="{% url 'login' %}">بازگشت به صفحهٔ اصلی</a></div>
 {% endblock %}

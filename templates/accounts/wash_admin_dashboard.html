@@ -1,37 +1,33 @@
-{% extends "accounts/wash_owner_dashboard.html" %}
+{% extends "accounts/base.html" %}
+{% load static tz %}
 {% block title %}درخواست‌های مشتریان{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="ادمین کارواش" current="home" manager=True %}{% endblock %}
 {% block content %}
-<nav aria-label="ناوبری">
-  <a href="{% url 'admin_dashboard' %}">خانه</a><a href="{% url 'welcome' %}#account">حساب من</a>
-  {% if multiple %}<a href="{% url 'admin_dashboard' %}">انتخاب کارواش دیگر</a>{% endif %}
-</nav>
-<header class="banner">
-  <h1>درخواست‌های مشتریان</h1>
-  <p>{{ name }}</p>
-</header>
+{% if multiple %}<div class="extra"><a href="{% url 'admin_dashboard' %}">انتخاب کارواش دیگر</a></div>{% endif %}
+<h2>درخواست‌های مشتریان</h2><p class="muted">{{ name }}</p>
 {% if choices %}
   <section class="panel">
     <h2>انتخاب کارواش</h2>
     {% for entry in choices %}
-      <a href="{% url 'admin_home' entry.wash_id %}">{{ entry.wash__name }}</a>
+      <a class="entry" href="{% url 'admin_home' entry.wash_id %}"><span class="badge c0">{% include "accounts/components/icon.html" with name="car" %}</span><div><b>{{ entry.wash__name }}</b></div>{% include "accounts/components/icon.html" with name="left" %}</a>
     {% endfor %}
   </section>
 {% else %}
-  <section class="panel">
+  {% for item in requests %}
+  {% if item.kind == "Visit" %}
+    {% url "visit_review" item.wash_id item.pk as target %}
+    {% include "accounts/components/card.html" with icon="car" tone=2 label="تأیید مراجعه · "|add:item.full_name description=item.deadline|timeuntil seconds=item.remaining_seconds href=target only %}
+  {% else %}
+    {% url "customer_review" item.wash_id item.pk as target %}
+    {% include "accounts/components/card.html" with icon="user" tone=1 label="ثبت‌نام "|add:item.full_name description=item.deadline|timeuntil seconds=item.remaining_seconds href=target only %}
+  {% endif %}
+{% empty %}<p class="info">درخواست مشتری برای بررسی موجود نیست.</p>{% endfor %}
+    <section class="panel">
     <h2>خلاصهٔ نظرسنجی</h2>
     <dl>
       <div><dt>میانگین امتیاز</dt><dd>هنوز در دسترس نیست</dd></div>
       <div><dt>تعداد شرکت‌کنندگان</dt><dd>هنوز در دسترس نیست</dd></div>
     </dl>
-  </section>
-  <section class="panel">
-    <h2>ثبت‌نام و مراجعه</h2>
-    <h3>درخواست مشتری</h3>
-    {% for item in requests %}
-      <div class="registration">{% if item.kind == "Visit" %}<a href="{% url 'visit_review' item.wash_id item.pk %}">ثبت مراجعه · {{ item.full_name }}</a>{% else %}<a href="{% url 'customer_review' item.wash_id item.pk %}">{{ item.full_name }}</a>{% endif %}
-        <p data-seconds="{{ item.remaining_seconds|stringformat:'d' }}">{{ item.deadline|timeuntil }}</p>
-      </div>
-    {% empty %}<p>درخواست مشتری برای بررسی موجود نیست.</p>{% endfor %}
   </section>
 {% endif %}
 {% endblock %}

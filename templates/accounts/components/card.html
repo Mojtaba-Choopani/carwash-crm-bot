@@ -1,0 +1,5 @@
+<a class="{{ layout|default:'entry' }}" {% if href %}href="{{ href }}"{% else %}aria-disabled="true"{% endif %}>
+  <span class="badge c{{ tone|default:'0' }}">{% include "accounts/components/icon.html" with name=icon %}</span>
+  <div><b>{{ label }}</b><small{% if seconds != None %} data-seconds="{{ seconds|stringformat:'d' }}"{% endif %}>{{ description }}</small></div>
+  {% include "accounts/components/icon.html" with name="left" %}
+</a>

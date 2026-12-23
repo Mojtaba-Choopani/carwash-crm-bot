@@ -602,17 +602,20 @@ def marketer_dashboard(request):
     if not active_marketer(request.user):
         raise PermissionDenied
     invitation_url = None
+    marketer_name = ""
     signer = invitation_signer()
     if signer is not None:
         # S08 preserves approved requests. The oldest approval gives the same
         # reference even if the marketer is approved again later.
-        request_id = MarketerRequest.objects.filter(
+        approved = MarketerRequest.objects.filter(
             user_id=request.user.pk, status=MarketerRequest.Status.APPROVED,
-        ).order_by("pk").values_list("pk", flat=True).first()
-        if request_id is not None:
+        ).order_by("pk").values("pk", "first_name", "last_name").first()
+        if approved is not None:
+            request_id = approved["pk"]
+            marketer_name = f"{approved['first_name']} {approved['last_name']}"
             path = reverse("wash_invitation", kwargs={"token": signer.sign(str(request_id))})
             invitation_url = request.build_absolute_uri(path)
-    return render(request, "accounts/marketer_dashboard.html", {"invitation_url": invitation_url})
+    return render(request, "accounts/marketer_dashboard.html", {"invitation_url": invitation_url, "marketer_name": marketer_name})
 
 
 @never_cache
