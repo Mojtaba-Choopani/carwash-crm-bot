@@ -27,8 +27,8 @@
   <section class="panel">
     <h2>ثبت‌نام و مراجعه</h2>
     <h3>درخواست مشتری</h3>
-    {% for item in registrations %}
-      <div class="registration"><a href="{% url 'customer_review' item.wash_id item.pk %}">{{ item.full_name }}</a>
+    {% for item in requests %}
+      <div class="registration">{% if item.kind == "Visit" %}<a href="{% url 'visit_review' item.wash_id item.pk %}">ثبت مراجعه · {{ item.full_name }}</a>{% else %}<a href="{% url 'customer_review' item.wash_id item.pk %}">{{ item.full_name }}</a>{% endif %}
         <p data-seconds="{{ item.remaining_seconds|stringformat:'d' }}">{{ item.deadline|timeuntil }}</p>
       </div>
     {% empty %}<p>درخواست مشتری برای بررسی موجود نیست.</p>{% endfor %}

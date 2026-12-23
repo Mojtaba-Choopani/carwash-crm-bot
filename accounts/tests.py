@@ -1643,6 +1643,17 @@ class WashQRTests(AdminFixtures, TestCase):
 
 
 class RegistrationFixtures(AdminFixtures):
+    def joined(self, user, wash, days=2):
+        from uuid import uuid4
+        at = timezone.now() - timedelta(days=days)
+        row = CustomerRequest.objects.create(customer=user, wash=wash, full_name="مشتری", mobile=user.mobile,
+                                             scan_id=uuid4(), submitted_at=at)
+        row.status, row.reviewed_by, row.reviewed_at = "Approved", self.owner, at
+        row.save()
+        member = CustomerMembership.objects.create(customer=user, wash=wash, registration=row, joined_at=at)
+        Visit.objects.create(membership=member, request=row, approved_at=at)
+        return member
+
     def scan(self, client, wash):
         return client.get(urlsplit(qr_target(wash)).path).url
 
@@ -1661,6 +1672,78 @@ class RegistrationFixtures(AdminFixtures):
                    APPCARWASH_QR_BASE_URL="https://wash.example",
                    PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"})
 class RegistrationTests(RegistrationFixtures, TestCase):
+    def test_visit_limit_and_approval(self):
+        m = self.joined(self.person, self.wash, 1)
+        boundary = m.joined_at + timedelta(hours=24)
+        start = boundary - timedelta(minutes=5)
+        with patch("accounts.views.timezone.now", return_value=start):
+            url = self.scan(self.person_client, self.wash)
+        with patch("accounts.views.timezone.now", return_value=boundary - timedelta(microseconds=1)):
+            self.assertEqual(self.person_client.post(url, {"action": "visit"}).status_code, 409)
+        with patch("accounts.views.timezone.now", return_value=boundary):
+            self.assertRedirects(self.person_client.post(url, {"action": "visit"}), url)
+        row = CustomerRequest.objects.get(kind="Visit")
+        review = reverse("visit_review", args=[self.wash.pk, row.pk])
+        self.assertEqual(self.owner_client.get(self.detail(row)).status_code, 404)
+        self.assertEqual(self.signed(self.other).get(review).status_code, 404)
+        self.assertEqual(self.signed(self.owner, True).post(review, {"decision": "approve"}).status_code, 403)
+        self.assertContains(self.owner_client.get(review), "ثبت مراجعه")
+        self.assertEqual(self.person_client.post(self.scan(self.person_client, self.second), self.data).status_code, 409)
+        at = row.deadline - timedelta(microseconds=1)
+        with patch("accounts.views.timezone.now", return_value=at):
+            self.assertRedirects(self.owner_client.post(review, {"decision": "approve"}), review)
+        self.assertEqual(self.owner_client.post(review, {"decision": "approve"}).status_code, 409)
+        self.assertEqual(CustomerMembership.objects.count(), 1)
+        self.assertEqual(Visit.objects.filter(membership=m).count(), 2)
+        self.assertEqual(Visit.objects.get(request=row).approved_at, at)
+        self.assertEqual(Visit.next_allowed(m), at + timedelta(hours=24))
+
+    def test_visit_cancel_reject_and_expire(self):
+        m = self.joined(self.person, self.wash)
+        url = self.scan(self.person_client, self.wash)
+        self.assertRedirects(self.person_client.post(url, {"action": "cancel"}), reverse("welcome"))
+        self.assertFalse(CustomerRequest.objects.filter(kind="Visit").exists())
+        for action in ("reject", "expire"):
+            self.assertRedirects(self.person_client.post(url, {"action": "visit"}), url)
+            row = CustomerRequest.objects.get(status="Pending")
+            review = reverse("visit_review", args=[self.wash.pk, row.pk])
+            if action == "reject":
+                self.assertRedirects(self.owner_client.post(review, {"decision": "reject"}), review)
+            else:
+                with patch("accounts.views.timezone.now", return_value=row.deadline):
+                    self.assertEqual(self.owner_client.post(review, {"decision": "approve"}).status_code, 409)
+                    self.assertEqual(CustomerRequest.objects.get(pk=row.pk).status, "Expired")
+        self.assertEqual(Visit.objects.get().approved_at, m.joined_at)
+
+    def test_visit_membership_qr_and_fields(self):
+        url = self.scan(self.person_client, self.second)
+        self.assertEqual(self.person_client.post(url, {"action": "visit"}).status_code, 400)
+        self.joined(self.person, self.wash)
+        start = timezone.now()
+        with patch("accounts.views.timezone.now", return_value=start):
+            url = self.scan(self.person_client, self.wash)
+        self.assertEqual(self.person_client.post(url, {"action": "visit", "wash": 2}).status_code, 400)
+        with patch("accounts.views.timezone.now", return_value=start + timedelta(hours=1)):
+            self.assertEqual(self.person_client.post(url, {"action": "visit"}).status_code, 410)
+        self.assertFalse(CustomerRequest.objects.filter(kind="Visit").exists())
+
+    def test_visits_are_per_wash_and_admin_must_remain_active(self):
+        admin = self.approve()
+        self.joined(self.other, self.wash)
+        self.joined(self.other, self.second, 0)
+        client = self.signed(self.other)
+        self.assertEqual(client.post(self.scan(client, self.second), {"action": "visit"}).status_code, 409)
+        self.assertEqual(client.post(self.scan(client, self.wash), {"action": "visit"}).status_code, 302)
+        row = CustomerRequest.objects.get(status="Pending")
+        review = reverse("visit_review", args=[self.wash.pk, row.pk])
+        self.assertContains(self.person_client.get(reverse("admin_home", args=[self.wash.pk])), review)
+        WashAdmin.objects.filter(pk=admin.pk).update(is_active=False)
+        self.assertEqual(self.person_client.post(review, {"decision": "approve"}).status_code, 404)
+        with patch.object(Visit.objects, "create", side_effect=IntegrityError), self.assertRaises(IntegrityError):
+            self.owner_client.post(review, {"decision": "approve"})
+        self.assertEqual(CustomerRequest.objects.get(pk=row.pk).status, "Pending")
+        self.assertEqual(Visit.objects.count(), 2)
+
     def test_mobile_validation_csrf_and_scan_replacement(self):
         dashboard = self.owner_client.get(reverse("owner_wash_dashboard", args=[self.wash.pk]))
         self.assertContains(dashboard, qr_target(self.wash))
@@ -1789,6 +1872,26 @@ class RegistrationTests(RegistrationFixtures, TestCase):
                    APPCARWASH_QR_BASE_URL="https://wash.example",
                    PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"})
 class RegistrationRaceTests(RegistrationFixtures, TransactionTestCase):
+    def test_mixed_requests(self):
+        self.joined(self.person, self.wash)
+        other = self.signed(self.person)
+        self.race([(self.person_client, self.scan(self.person_client, self.wash), {"action": "visit"}),
+                   (other, self.scan(other, self.second), self.data)])
+        self.assertEqual(CustomerRequest.objects.filter(status="Pending").count(), 1)
+
+    def test_visit_dual_approval(self):
+        self.approve()
+        self.joined(self.other, self.wash)
+        client = self.signed(self.other)
+        client.post(self.scan(client, self.wash), {"action": "visit"})
+        row = CustomerRequest.objects.get(status="Pending")
+        path = reverse("visit_review", args=[self.wash.pk, row.pk])
+        self.race([(manager, path, {"decision": "approve"})
+                   for manager in (self.owner_client, self.person_client)])
+        self.assertEqual(Visit.objects.count(), 2)
+        self.assertEqual(Visit.objects.filter(request=row).count(), 1)
+        self.assertEqual(CustomerMembership.objects.count(), 1)
+
     def race(self, posts):
         barrier = Barrier(2, timeout=10)
 

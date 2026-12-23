@@ -8,10 +8,10 @@
   <h1>پیام‌ها و درخواست‌ها</h1>
   <p>{{ wash.name }}</p>
 </header>
-<h2>درخواست‌های ثبت‌نام مشتریان</h2>
-{% for item in registrations %}
+<h2>درخواست‌های ثبت‌نام و مراجعه مشتریان</h2>
+{% for item in requests %}
   <section class="panel registration">
-    <a href="{% url 'customer_review' wash.id item.pk %}">{{ item.full_name }}</a>
+    {% if item.kind == "Visit" %}<a href="{% url 'visit_review' item.wash_id item.pk %}">ثبت مراجعه · {{ item.full_name }}</a>{% else %}<a href="{% url 'customer_review' wash.id item.pk %}">{{ item.full_name }}</a>{% endif %}
     <p data-seconds="{{ item.remaining_seconds|stringformat:'d' }}">{{ item.deadline|timeuntil }}</p>
   </section>
 {% empty %}<p class="panel">درخواست مشتری برای بررسی موجود نیست.</p>{% endfor %}

@@ -269,7 +269,7 @@ class CustomerRequest(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["customer"], condition=models.Q(status="Pending"),
                                     name="one_pending_customer_request"),
-            models.CheckConstraint(condition=models.Q(kind="Registration", mobile__regex=r"^09[0-9]{9}$")
+            models.CheckConstraint(condition=models.Q(kind__in=["Registration", "Visit"], mobile__regex=r"^09[0-9]{9}$")
                                    & ~models.Q(full_name=""), name="customer_registration_fields"),
             models.CheckConstraint(condition=(
                 models.Q(status__in=["Pending", "Expired"], reviewed_by__isnull=True, reviewed_at__isnull=True)
@@ -325,6 +325,14 @@ class Visit(models.Model):
     membership = models.ForeignKey(CustomerMembership, on_delete=models.PROTECT)
     request = models.OneToOneField(CustomerRequest, on_delete=models.PROTECT)
     approved_at = models.DateTimeField()
+
+    class Meta:
+        indexes = [models.Index(fields=["membership", "-approved_at", "-id"], name="membership_last_visit")]
+
+    @classmethod
+    def next_allowed(cls, membership):
+        last = cls.objects.filter(membership=membership).order_by("-approved_at", "-pk").first()
+        return (last.approved_at if last else membership.joined_at) + timedelta(hours=24)
 
 
 class MobileOTP(models.Model):

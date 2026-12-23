@@ -101,7 +101,7 @@ def safe_destination(value):
         return value
     elif match.url_name in ("wash_enrollment_review", "marketer_wash_edit", "owner_wash_dashboard",
                             "admin_invitation", "admin_requests", "admin_review", "admin_list", "admin_home",
-                            "wash_status", "wash_qr", "wash_qr_svg", "customer_requests", "customer_review"):
+                            "wash_status", "wash_qr", "wash_qr_svg", "customer_requests", "customer_review", "visit_review"):
         if all(0 < key < 2**63 for key in match.kwargs.values()) and value == reverse(match.url_name, kwargs=match.kwargs):
             return value
     return welcome_url
@@ -154,7 +154,8 @@ def owner_wash_dashboard(request, pk=None):
             "wash": wash,
             "has_other_washes": washes.exclude(pk=pk).exists(),
             "customer_count": CustomerMembership.objects.filter(wash_id=pk).count(),
-            "registrations": registration_inbox(pk, request.user),
+            "registrations": customer_inbox(pk, request.user, "Registration"),
+            "visits": customer_inbox(pk, request.user, "Visit"),
             "preview_scan": qr_target(wash) if settings.LOCAL_OTP_PREVIEW else None,
             **wash_status_context(pk),
         })
@@ -250,23 +251,43 @@ def scanned_wash(scan, scan_id, now):
     return scan_washes().only("id", "name").filter(pk=scan["wash"]).first()
 
 
-def registration_page(request, scan_id, customer, scan, now, form=None):
+def approved_membership(customer_id, wash_id):
+    return CustomerMembership.objects.select_related("registration").filter(
+        customer_id=customer_id, wash_id=wash_id, registration__status="Approved",
+        registration__customer_id=customer_id, registration__wash_id=wash_id,
+    ).first()
+
+
+def request_page(request, scan_id, customer, scan, now, form=None, action=None):
     wash = scanned_wash(scan, scan_id, now)
     rows = CustomerRequest.objects.filter(customer=customer)
     last = rows.filter(scan_id=scan_id).order_by("-pk").first()
     context = {"wash": wash, "last": last}
     if not wash:
-        if last and scan and scan["id"] == str(scan_id) and form is None:
+        if last and scan and scan["id"] == str(scan_id) and request.method != "POST":
             context.update(wash=last.wash, closed=True)
             return render(request, "accounts/qr_scan.html", context)
         return render(request, "accounts/qr_scan.html", status=410)
     scanned_at = datetime.fromisoformat(scan["at"])
-    if CustomerMembership.objects.filter(customer=customer, wash=wash).exists():
-        context["member"] = True
-    elif CustomerRequest.pending(now).filter(customer=customer).exists():
+    member = approved_membership(customer.pk, wash.pk)
+    if member:
+        context.update(member=True, next_visit=Visit.next_allowed(member))
+        context["waiting"] = now < context["next_visit"]
+    if CustomerRequest.pending(now).filter(customer=customer).exists():
         context["blocked"] = True
     elif rows.filter(status__in=["Expired", "Pending"], submitted_at__gt=scanned_at - CustomerRequest.lifetime).exists():
         return render(request, "accounts/qr_scan.html", status=410)
+    elif member:
+        if action == "cancel":
+            return redirect("welcome")
+        if action == "visit" and not context["waiting"]:
+            CustomerRequest.objects.create(customer=customer, wash=wash, scan_id=scan_id, kind="Visit",
+                                           full_name=member.registration.full_name, mobile=customer.mobile,
+                                           submitted_at=now)
+            return redirect("qr_destination", scan_id=scan_id)
+        context["scan_seconds"] = ceil((scanned_at + timedelta(hours=1) - now).total_seconds())
+    elif action:
+        return HttpResponseBadRequest("عضویت معتبر نیست.")
     elif form is not None and form.is_valid():
         CustomerRequest.objects.create(customer=customer, wash=wash, scan_id=scan_id,
                                        full_name=form.cleaned_data["full_name"], mobile=customer.mobile,
@@ -276,7 +297,7 @@ def registration_page(request, scan_id, customer, scan, now, form=None):
         context["form"] = form or CustomerRegistrationForm(initial={"mobile": customer.mobile})
         context["scan_seconds"] = ceil((scanned_at + timedelta(hours=1) - now).total_seconds())
     return render(request, "accounts/qr_scan.html", context,
-                  status=409 if form is not None and "form" not in context else 200)
+                  status=409 if request.method == "POST" and "form" not in context else 200)
 
 
 @never_cache
@@ -288,8 +309,9 @@ def qr_destination(request, scan_id):
             return render(request, "accounts/qr_scan.html", status=410)
         return redirect_to_login(request.path, login_url=reverse("login"))
     if request.method != "POST":
-        return registration_page(request, scan_id, request.user, scan, timezone.now())
-    if (request.FILES or set(request.POST) - {"csrfmiddlewaretoken", "mobile", "full_name"}
+        return request_page(request, scan_id, request.user, scan, timezone.now())
+    action = posted_choice(request, "action", ("visit", "cancel"))
+    if not action and (request.FILES or set(request.POST) - {"csrfmiddlewaretoken", "mobile", "full_name"}
             or any(len(request.POST.getlist(k)) != 1 for k in ("mobile", "full_name"))):
         return HttpResponseBadRequest("اطلاعات ثبت‌نام معتبر نیست.")
     with transaction.atomic():
@@ -299,14 +321,15 @@ def qr_destination(request, scan_id):
             raise PermissionDenied
         now = timezone.now()
         CustomerRequest.expire_for(customer.pk, now)
-        form = CustomerRegistrationForm(request.POST, initial={"mobile": customer.mobile})
-        return registration_page(request, scan_id, customer, session.get("qr_scan"), now, form)
+        form = None if action else CustomerRegistrationForm(request.POST, initial={"mobile": customer.mobile})
+        return request_page(request, scan_id, customer, session.get("qr_scan"), now, form, action)
 
 
-def registration_inbox(pk, user):
-    return CustomerRequest.pending(timezone.now()).filter(
-        wash_id=pk, kind="Registration",
-    ).exclude(customer=user).order_by("submitted_at", "pk")
+def customer_inbox(pk, user, kind=None):
+    rows = CustomerRequest.pending(timezone.now()).filter(wash_id=pk).exclude(customer=user)
+    if kind:
+        rows = rows.filter(kind=kind)
+    return rows.order_by("submitted_at", "pk")
 
 
 @never_cache
@@ -315,7 +338,7 @@ def registration_inbox(pk, user):
 def customer_requests(request, pk):
     wash = owner_target(request, pk)
     return render(request, "accounts/customer_requests.html", {
-        "wash": wash, "registrations": registration_inbox(pk, request.user),
+        "wash": wash, "registrations": customer_inbox(pk, request.user, "Registration"),
     })
 
 
@@ -336,7 +359,8 @@ def customer_review(request, pk, request_id):
     if not all(0 < key < 2**63 for key in (pk, request_id)):
         raise Http404
     home = registration_manager(request.user, pk)
-    rows = CustomerRequest.objects.filter(wash_id=pk, kind="Registration").exclude(customer=request.user)
+    kind = "Visit" if request.resolver_match.url_name == "visit_review" else "Registration"
+    rows = CustomerRequest.objects.filter(wash_id=pk, kind=kind).exclude(customer=request.user)
     item = get_object_or_404(rows, pk=request_id)
     if request.method != "POST":
         return render(request, "accounts/customer_request_review.html", {
@@ -362,15 +386,20 @@ def customer_review(request, pk, request_id):
             }, status=409)
         if decision == "approve" and not users[item.customer_id].is_active:
             return HttpResponse("حساب مشتری غیرفعال است.", status=409)
+        if decision == "approve" and kind == "Visit":
+            membership = approved_membership(item.customer_id, pk)
+            if not membership or item.submitted_at < Visit.next_allowed(membership):
+                return HttpResponse("شرایط ثبت مراجعه برقرار نیست.", status=409)
         item.status = "Approved" if decision == "approve" else "Rejected"
         item.reviewed_by = manager
         item.reviewed_at = now
         item.save(update_fields=["status", "reviewed_by", "reviewed_at"])
         if decision == "approve":
-            membership = CustomerMembership.objects.create(customer_id=item.customer_id, wash_id=pk,
-                                                           registration=item, joined_at=now)
+            if kind == "Registration":
+                membership = CustomerMembership.objects.create(customer_id=item.customer_id, wash_id=pk,
+                                                               registration=item, joined_at=now)
             Visit.objects.create(membership=membership, request=item, approved_at=now)
-    return redirect("customer_review", pk=pk, request_id=request_id)
+    return redirect(request.resolver_match.url_name, pk=pk, request_id=request_id)
 
 
 WASH_STATUSES = {
@@ -472,7 +501,7 @@ def admin_requests(request, pk):
     rows = WashAdminRequest.objects.filter(wash=wash).order_by("-submitted_at", "-pk")
     return render(request, "accounts/wash_admin_requests.html", {
         "wash": wash, "pending": rows.filter(status="Pending"), "history": rows.exclude(status="Pending"),
-        "registrations": registration_inbox(pk, request.user),
+        "requests": customer_inbox(pk, request.user),
     })
 
 
@@ -562,7 +591,7 @@ def admin_dashboard(request, pk=None):
     membership = get_object_or_404(choices, wash_id=pk)
     return render(request, "accounts/wash_admin_dashboard.html", {
         "name": membership["wash__name"], "multiple": choices.exclude(wash_id=pk).exists(),
-        "registrations": registration_inbox(pk, request.user),
+        "requests": customer_inbox(pk, request.user),
     })
 
 

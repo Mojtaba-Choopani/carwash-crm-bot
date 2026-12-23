@@ -1,10 +1,10 @@
 {% extends "accounts/wash_owner_dashboard.html" %}
-{% block title %}درخواست ثبت‌نام مشتری{% endblock %}
+{% block title %}درخواست {% if item.kind == "Visit" %}ثبت مراجعه{% else %}ثبت‌نام{% endif %} مشتری{% endblock %}
 {% block content %}
 <nav><a href="{% url home item.wash_id %}">بازگشت به داشبورد</a></nav>
-<header class="banner"><h1>درخواست ثبت‌نام مشتری</h1><p>{{ item.wash.name }}</p></header>
+<header class="banner"><h1>درخواست {% if item.kind == "Visit" %}ثبت مراجعه{% else %}ثبت‌نام{% endif %} مشتری</h1><p>{{ item.wash.name }}</p></header>
 <section class="panel registration">
-  <h2>ثبت مشتری جدید</h2>
+  {% if item.kind == "Visit" %}<h2>آیا مراجعه این مشتری به {{ item.wash.name }} مورد تأیید است؟</h2>{% else %}<h2>ثبت مشتری جدید</h2>{% endif %}
   <p>{{ item.full_name }}</p>
   <p><bdi dir="ltr">{{ item.mobile }}</bdi></p>
   <p>زمان ارسال: <bdi dir="ltr">{{ item.submitted_at|date:"Y/m/d H:i" }}</bdi></p>
@@ -12,14 +12,14 @@
     <p class="validity">مهلت تعیین تکلیف این درخواست ۲۴ ساعت از زمان ثبت است. پس از پایان مهلت، درخواست منقضی می‌شود و مشتری باید کد کارواش را مجدداً اسکن کند.</p>
     <p data-seconds="{{ item.remaining_seconds|stringformat:'d' }}">{{ item.deadline|timeuntil }}</p>
     <p>این درخواست برای مدیر اصلی و تمام ادمین‌های فعال و تأییدشده همین کارواش ارسال می‌شود. تا تعیین تکلیف این درخواست، مشتری در هیچ کارواشی امکان ثبت درخواست ثبت‌نام یا مراجعه دیگری ندارد.</p>
-    <p>با تأیید ثبت‌نام، اولین مراجعه مشتری نیز در سابقه همان کارواش ثبت می‌شود.</p>
+    <p>{% if item.kind == "Visit" %}با تأیید، فقط سابقه مراجعه همین مشتری در همین کارواش افزایش می‌یابد و تعداد مشتریان تغییر نمی‌کند.{% else %}با تأیید ثبت‌نام، اولین مراجعه مشتری نیز در سابقه همان کارواش ثبت می‌شود.{% endif %}</p>
     <form method="post" class="actions">
       {% csrf_token %}
-      <button name="decision" value="approve">تأیید</button>
-      <button name="decision" value="reject" class="negative">رد درخواست</button>
+      <button name="decision" value="approve">{% if item.kind == "Visit" %}بلی{% else %}تأیید{% endif %}</button>
+      <button name="decision" value="reject" class="negative">{% if item.kind == "Visit" %}خیر{% else %}رد درخواست{% endif %}</button>
     </form>
   {% elif state == 'Approved' %}
-    <p role="status" class="confirmed">ثبت‌نام تأیید شد. اولین مراجعه ثبت شد.</p>
+    <p role="status" class="confirmed">{% if item.kind == "Visit" %}مراجعه ثبت شد و محدودیت درخواست معلق برداشته شد.{% else %}ثبت‌نام تأیید شد. اولین مراجعه ثبت شد.{% endif %}</p>
   {% elif state == 'Rejected' %}
     <p role="status" class="negative">درخواست رد شد.</p>
   {% else %}

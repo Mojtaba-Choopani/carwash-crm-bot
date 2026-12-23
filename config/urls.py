@@ -10,6 +10,7 @@ urlpatterns = [
     path("owner/washes/<int:pk>/status/", views.wash_status, name="wash_status"),
     path("owner/washes/<int:pk>/qr/", views.wash_qr, name="wash_qr"),
     path("owner/washes/<int:pk>/qr.svg", views.wash_qr_svg, name="wash_qr_svg"),
+    path("washes/<int:pk>/visits/<int:request_id>/", views.customer_review, name="visit_review"),
     path("scan/<str:token>/", views.qr_scan, name="qr_scan"),
     path("scan/session/<uuid:scan_id>/", views.qr_destination, name="qr_destination"),
     path("owner/washes/<int:pk>/customers/pending/", views.customer_requests, name="customer_requests"),

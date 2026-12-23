@@ -101,6 +101,15 @@
           </div>
         {% empty %}<p>درخواستی در انتظار بررسی نیست.</p>{% endfor %}
       </section>
+      <section class="panel">
+        <h2>درخواست‌های ثبت مراجعه</h2>
+        {% for item in visits %}
+          <div class="registration">
+            <a href="{% url 'visit_review' wash.id item.pk %}">{{ item.full_name }}</a>
+            <p data-seconds="{{ item.remaining_seconds|stringformat:'d' }}">{{ item.deadline|timeuntil }}</p>
+          </div>
+        {% empty %}<p>درخواست مراجعه‌ای در انتظار بررسی نیست.</p>{% endfor %}
+      </section>
       {% if preview_scan %}<nav><a href="{{ preview_scan }}">پیوند اسکن آزمایشی برای مرورگر دیگر</a></nav>{% endif %}
     {% else %}
       <section class="panel" aria-labelledby="choose-wash">
