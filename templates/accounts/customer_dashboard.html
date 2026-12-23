@@ -1,0 +1,17 @@
+{% extends "accounts/base.html" %}
+{% block title %}پنل مشتری{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مشتری" customer=True current="home" %}{% endblock %}
+{% block content %}
+<div class="banner">
+  {% include "accounts/components/illustration.html" %}
+  <small>حساب مشتری</small>
+  <h2>{{ customer_name }}</h2>
+  <p>خوش آمدید</p>
+  <a class="report-link customer-washes-link" href="{% url 'customer_washes' %}">کارواش‌های من</a>
+</div>
+<h3 class="section">حساب من</h3>
+{% url "customer_profile" as destination %}
+{% include "accounts/components/card.html" with icon="user" label="پروفایل من" description="ویرایش نام و شماره همراه" href=destination only %}
+{% url "customer_survey_inbox" as destination %}
+{% include "accounts/components/card.html" with icon="mail" label="پیام‌های من" description="پیام کارواش و نظرسنجی" tone=1 href=destination only %}
+{% endblock %}

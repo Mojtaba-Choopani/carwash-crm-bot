@@ -15,6 +15,7 @@
     {% block content %}{% endblock %}
   </main>
 </div>
+{% block scripts %}{% endblock %}
 {% if registrations or requests or visits or last or scan_seconds or item.deadline or remaining_ms != None %}
   <script>
     for (const label of document.querySelectorAll('[data-seconds]')) {

@@ -25,6 +25,8 @@ class UserManager(BaseUserManager):
 class User(AbstractBaseUser):
     id = models.BigAutoField(primary_key=True)
     mobile = models.CharField(max_length=11, unique=True)
+    full_name = models.CharField(max_length=300, blank=True)
+    session_version = models.UUIDField(null=True, editable=False)
     is_active = models.BooleanField(default=True)
     password = models.CharField(max_length=128, default=UNUSABLE_PASSWORD_PREFIX, editable=False)
 
@@ -188,9 +190,13 @@ class CarWashStatus(models.Model):
         ]
 
     @classmethod
-    def current_for(cls, wash_id):
+    def latest_reports(cls):
         # The primary key breaks timestamp ties between serialized reports.
-        report = cls.objects.filter(wash_id=wash_id).order_by("-reported_at", "-id").first()
+        return cls.objects.order_by("-reported_at", "-id")
+
+    @classmethod
+    def current_for(cls, wash_id):
+        report = cls.latest_reports().filter(wash_id=wash_id).first()
         if report and report.reported_at <= timezone.now() < report.reported_at + cls.validity:
             return report
         return None
@@ -319,6 +325,14 @@ class CustomerMembership(models.Model):
             models.UniqueConstraint(fields=["customer", "wash"], name="one_customer_membership_per_wash"),
         ]
 
+    @classmethod
+    def approved_for(cls, customer_id):
+        return cls.objects.filter(
+            customer_id=customer_id, registration__status=CustomerRequest.Status.APPROVED,
+            registration__kind="Registration", registration__customer_id=customer_id,
+            registration__wash_id=models.F("wash_id"),
+        )
+
 
 class Visit(models.Model):
     id = models.BigAutoField(primary_key=True)
@@ -366,7 +380,12 @@ class Survey(models.Model):
 
 
 class MobileOTP(models.Model):
+    class Purpose(models.TextChoices):
+        LOGIN = "login"
+        MOBILE_CHANGE = "mobile_change"
+
     mobile = models.CharField(max_length=11, primary_key=True)
+    purpose = models.CharField(max_length=13, choices=Purpose.choices, default=Purpose.LOGIN)
     challenge = models.CharField(max_length=32)
     digest = models.CharField(max_length=64)
     sent_at = models.DateTimeField(null=True)
@@ -382,25 +401,26 @@ class MobileOTP(models.Model):
     @classmethod
     @transaction.atomic
     @sensitive_variables()
-    def issue(cls, mobile):
+    def issue(cls, mobile, *, purpose=Purpose.LOGIN):
         otp, _ = cls.objects.select_for_update().get_or_create(mobile=mobile)
         if otp.sent_at and timezone.now() < otp.sent_at + cls.interval:
             return otp.challenge, None, False
+        otp.purpose = purpose
         otp.challenge = secrets.token_hex(16)
         code = f"{secrets.randbelow(100000):05d}"
         otp.digest = otp.code_digest(code)
         otp.failures = 0
         preview = send_sms(mobile, f"کد تأیید برای شماره موبایل {mobile} برابر است با {code}")
         otp.sent_at = timezone.now()
-        otp.save()
+        otp.save(update_fields=["purpose", "challenge", "digest", "failures", "sent_at"])
         return otp.challenge, preview, True
 
     @classmethod
     @transaction.atomic
     @sensitive_variables()
-    def verify(cls, mobile, challenge, code):
+    def verify(cls, mobile, challenge, code, *, purpose=Purpose.LOGIN):
         otp = cls.objects.select_for_update().filter(mobile=mobile).first()
-        if (not otp or otp.challenge != challenge or not otp.digest or not otp.sent_at
+        if (not otp or otp.purpose != purpose or otp.challenge != challenge or not otp.digest or not otp.sent_at
                 or otp.failures >= 5 or timezone.now() >= otp.sent_at + cls.interval):
             return False
         if not hmac.compare_digest(otp.digest, otp.code_digest(code)):

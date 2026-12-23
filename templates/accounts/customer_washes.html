@@ -1,0 +1,21 @@
+{% extends "accounts/base.html" %}
+{% load customer_display static %}
+{% block title %}لیست کارواش‌ها{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مشتری" customer=True current="washes" %}{% endblock %}
+{% block content %}
+{% include "accounts/components/customer_back.html" with route="customer_dashboard" only %}
+<div class="hero"><div hidden></div><h2>لیست کارواش‌ها</h2><p>کارواش‌هایی که در آن‌ها عضو هستید</p></div>
+{% for membership in memberships %}
+  <div class="panel">
+    <h3>{{ membership.wash.name }}</h3>
+    <div class="divider"></div>
+    <p>وضعیت کارواش:</p>
+    {% include "accounts/components/customer_wash_status.html" with status=membership.status_display only %}
+    <div class="row customer-visit-count"><span class="muted">تعداد مراجعه شما:</span><b>{{ membership.visit_count|persian_number }} مرتبه</b></div>
+    <a class="btn secondary full" href="{% url 'customer_wash_detail' membership.wash_id %}">جزئیات کارواش</a>
+  </div>
+{% empty %}
+  {% include "accounts/components/message.html" with text="شما هنوز در هیچ کارواشی عضویت تأییدشده ندارید. پس از تأیید ثبت‌نام، کارواش در این فهرست نمایش داده می‌شود." only %}
+{% endfor %}
+{% endblock %}
+{% block scripts %}<script src="{% static 'js/customer-wash-status.js' %}" defer></script>{% endblock %}

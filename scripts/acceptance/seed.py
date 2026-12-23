@@ -14,7 +14,9 @@ MIGRATOR = "appcarwash_acceptance_migrator"
 RUNTIME = "appcarwash_acceptance_app"
 BASE = "http://127.0.0.1:8001"
 MOBILES = {role: f"090000000{number:02d}" for role, number in
-           (("system", 1), ("marketer", 2), ("owner", 4), ("first", 6), ("second", 5))}
+           (("system", 1), ("marketer", 2), ("owner", 4), ("first", 6), ("second", 5),
+            ("change_browser", 10), ("change_browser_target", 11), ("change_manual", 12),
+            ("change_manual_target", 13))}
 WASH_A = "آزمون ایزوله نظرسنجی ۱۴ الف"
 WASH_B = "آزمون ایزوله نظرسنجی ۱۴ ب"
 
@@ -125,7 +127,7 @@ def seed_survey():
     from django.utils import timezone
 
     from accounts.models import CarWash, CarWashEnrollmentRequest, CustomerRequest, MarketerRequest
-    from accounts.models import Survey, Visit, WashAdminRequest
+    from accounts.models import Survey, User, Visit, WashAdmin, WashAdminRequest
 
     def enroll(owner, marketer, name):
         invitation = urlsplit(marketer.get(reverse("marketer_dashboard")).context["invitation_url"]).path
@@ -190,7 +192,30 @@ def seed_survey():
             if baseline is None or (expected is not None and
                     not Survey.objects.filter(visit=baseline, rating=expected).exists()):
                 raise RuntimeError("Survey fixture conflicts with existing acceptance history.")
+        missing = []
+        for role in ("change_browser", "change_manual"):
+            accounts = User.objects.filter(mobile__in=(MOBILES[role], MOBILES[f"{role}_target"]))
+            customer = accounts.first()
+            if not customer:
+                missing.append(role)
+            elif (accounts.count() != 1
+                  or not Visit.survey_eligible_for(customer.pk).filter(membership__wash=wash_b).exists()
+                  or not WashAdmin.objects.filter(user=customer, wash=wash_b, is_active=True).exists()):
+                raise RuntimeError("Mobile-change fixture conflicts with existing acceptance history.")
+        if missing:
+            # Keep login codes available for browser and manual acceptance immediately after seeding.
+            with patch("django.utils.timezone.now", return_value=timezone.now() - timedelta(minutes=6)):
+                owner = login("owner")
+                for role in missing:
+                    customer = login(role)
+                    visit(owner, customer, MOBILES[role], wash_b)
+                    invite = urlsplit(owner.get(reverse("admin_invitation", args=[wash_b.pk])).context["link"]).path
+                    customer.get(invite)
+                    post(customer, invite, {"full_name": "ادمین آزمایشی ۱۵", "mobile": MOBILES[role]})
+                    request = WashAdminRequest.objects.get(wash=wash_b, applicant__mobile=MOBILES[role])
+                    post(owner, reverse("admin_review", args=[wash_b.pk, request.pk]), {"decision": "approve"})
     print(f"Survey fixture {'created' if seeded else 'reused'}: owner washes {wash_a.pk}, {wash_b.pk}.")
+    print("Mobile-change acceptance accounts verified.")
 
 
 def main(action):
@@ -225,6 +250,19 @@ def main(action):
             """)
             if cursor.fetchone() != (True, True, False, False, False):
                 raise RuntimeError("Unexpected acceptance runtime grants.")
+            for table, allowed in (
+                ("accounts_user", ["full_name", "last_login", "mobile", "session_version"]),
+                ("accounts_mobileotp", ["challenge", "digest", "failures", "purpose", "sent_at"]),
+                ("accounts_customermembership", ["promo_enabled"]),
+            ):
+                cursor.execute("""
+                    SELECT attname FROM pg_attribute
+                    WHERE attrelid = %s::regclass AND attnum > 0 AND NOT attisdropped
+                      AND has_column_privilege(current_user, attrelid, attnum, 'UPDATE')
+                    ORDER BY attname
+                """, (f"public.{table}",))
+                if [row[0] for row in cursor.fetchall()] != allowed:
+                    raise RuntimeError("Unexpected acceptance profile UPDATE privileges.")
         print("Acceptance runtime grants and isolation verified.")
         return
     if action == "bootstrap-user":

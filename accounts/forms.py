@@ -5,13 +5,16 @@ from django import forms
 from .validators import DIGITS, normalize_mobile
 
 
-class CustomerRegistrationForm(forms.Form):
+class CustomerNameForm(forms.Form):
     full_name = forms.CharField(
         label="نام و نام خانوادگی", max_length=300,
         widget=forms.TextInput(attrs={"autocomplete": "name"}),
         error_messages={"required": "نام و نام خانوادگی را وارد کنید.",
                         "max_length": "نام و نام خانوادگی حداکثر ۳۰۰ نویسه است."},
     )
+
+
+class CustomerRegistrationForm(CustomerNameForm):
     mobile = forms.CharField(
         label="شماره همراه", strip=False,
         widget=forms.TextInput(attrs={"readonly": True, "dir": "ltr", "type": "tel"}),
@@ -63,6 +66,14 @@ class LoginForm(forms.Form):
 
     def clean_mobile(self):
         return normalize_mobile(self.cleaned_data["mobile"])
+
+
+class CustomerProfileForm(CustomerNameForm, LoginForm):
+    field_order = ("full_name", "mobile")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["full_name"].widget.attrs["placeholder"] = "نام و نام خانوادگی"
 
 
 class MarketerApplicationForm(forms.Form):

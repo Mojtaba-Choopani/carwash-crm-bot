@@ -1,0 +1,42 @@
+{% extends "accounts/base.html" %}
+{% load customer_display static tz %}
+{% block title %}جزئیات کارواش{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مشتری" customer=True %}{% endblock %}
+{% block content %}
+{% include "accounts/components/customer_back.html" with route="customer_washes" only %}
+<div class="hero"><div hidden></div><h2>{{ wash.name }}</h2><p>جزئیات کارواش</p></div>
+<div class="panel">
+  <h3>وضعیت کارواش</h3>
+  {% include "accounts/components/customer_wash_status.html" with status=membership.status_display only %}
+  {% if membership.latest_visit %}
+    <p class="muted">آخرین مراجعهٔ شما: <bdi>{{ membership.latest_visit|timezone:"Asia/Tehran"|date:"Y/m/d H:i"|persian_number }}</bdi></p>
+  {% endif %}
+  <div class="divider"></div>
+  <h3>توضیحات کارواش</h3>
+  <p>{{ wash.description|default:"توضیحاتی ثبت نشده است." }}</p>
+  <div class="divider"></div>
+  <h3>آدرس کارواش</h3>
+  <p>{{ wash.address }}</p>
+  {% include "accounts/components/wash_location.html" with coordinates=coordinates only %}
+  <a class="btn full" href="{{ directions_url }}" target="_blank" rel="noopener noreferrer">مسیریابی کارواش</a>
+</div>
+<div class="panel">
+  <h3>تنظیمات پیام‌های تبلیغاتی</h3>
+  <div class="divider"></div>
+  <form method="post" class="row">
+    {% csrf_token %}
+    <div>
+      <b>دریافت طرح‌های تخفیف و پیام‌های تبلیغاتی کارواش</b>
+      <div class="{% if membership.promo_enabled %}promo-active{% else %}muted{% endif %}">{% if membership.promo_enabled %}فعال{% else %}غیرفعال{% endif %}</div>
+    </div>
+    <button type="submit" class="switch{% if membership.promo_enabled %} on{% endif %}" name="promo_enabled"
+            value="{% if membership.promo_enabled %}no{% else %}yes{% endif %}" role="switch"
+            aria-label="دریافت طرح‌های تخفیف و پیام‌های تبلیغاتی کارواش"
+            aria-checked="{{ membership.promo_enabled|yesno:'true,false' }}"></button>
+  </form>
+  <small>طرح‌های تخفیف و پیام‌های تبلیغاتی این کارواش برای شما {% if membership.promo_enabled %}ارسال خواهند شد.{% else %}ارسال نخواهند شد.{% endif %}</small>
+</div>
+<p>این انتخاب فقط برای حساب شما و همین کارواش ذخیره می‌شود و بر تنظیمات سایر مشتریان یا کارواش‌ها اثری ندارد.</p>
+<a class="btn secondary full back" href="{% url 'customer_washes' %}">بازگشت به لیست کارواش‌ها</a>
+{% endblock %}
+{% block scripts %}<script src="{% static 'js/customer-wash-status.js' %}" defer></script>{% endblock %}

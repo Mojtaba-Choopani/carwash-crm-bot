@@ -1,0 +1,7 @@
+{% load customer_display %}
+<div class="customer-wash-state" style="background: {{ status.appearance.2 }}"
+     {% if status.remaining_ms %}data-wash-status-ms="{{ status.remaining_ms|stringformat:'d' }}"{% endif %}>
+  <b style="color: {{ status.appearance.1 }}">● {{ status.status_label }}</b>
+  <div class="muted">{{ status.appearance.0 }}</div>
+  {% if status.remaining_ms %}<small>آخرین اعلام: <span data-wash-status-age>{{ status.status_age|persian_number }} دقیقه پیش</span></small>{% endif %}
+</div>

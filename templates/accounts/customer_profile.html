@@ -1,0 +1,28 @@
+{% extends "accounts/base.html" %}
+{% block title %}پروفایل من{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مشتری" customer=True %}{% endblock %}
+{% block content %}
+{% include "accounts/components/customer_back.html" with route="customer_dashboard" only %}
+<div class="hero"><div hidden></div><h2>پروفایل من</h2><p>{{ customer_name }}</p></div>
+<div class="panel">
+  <h3>اطلاعات شخصی</h3>
+  <p>در صورت نیاز می‌توانید اطلاعات خود را ویرایش بفرمائید.</p>
+  <div class="divider"></div>
+  <form method="post" novalidate>
+    {% csrf_token %}
+    {% for field in form %}
+      <div class="field">
+        <label class="formlabel" for="{{ field.id_for_label }}">{{ field.label }}</label>
+        {{ field }}
+      </div>
+    {% endfor %}
+    <div class="form-error" aria-live="polite">
+      {% for field in form %}{% if field.errors %}
+        <div id="{{ field.auto_id }}_error" role="alert">{% for error in field.errors %}<p>{{ error }}</p>{% endfor %}</div>
+      {% endif %}{% endfor %}
+    </div>
+    <button class="btn full" type="submit">ذخیره تغییرات</button>
+  </form>
+  {% if saved %}{% include "accounts/components/message.html" with text=saved kind="success" only %}{% endif %}
+</div>
+{% endblock %}

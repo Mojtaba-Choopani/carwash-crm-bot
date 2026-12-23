@@ -1,7 +1,7 @@
 from contextlib import nullcontext
 from datetime import datetime, timedelta
 from math import ceil
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 import segno
@@ -14,7 +14,7 @@ from django.contrib.auth.views import redirect_to_login
 from django.core import signing
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
-from django.db.models import F
+from django.db.models import Count, F, Max, OuterRef, Q, Subquery
 from django.http import Http404, HttpResponseBadRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import Resolver404, resolve, reverse
@@ -25,7 +25,7 @@ from django.views.decorators.http import require_http_methods, require_POST, req
 
 from .forms import CarWashEditForm, CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
 from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
-from .forms import CustomerRegistrationForm, SurveyForm, WashAdminApplicationForm
+from .forms import CustomerProfileForm, CustomerRegistrationForm, SurveyForm, WashAdminApplicationForm
 from .models import CustomerMembership, CustomerRequest, Survey, Visit
 from .models import CarWashStatus, WashAdmin, WashAdminRequest
 
@@ -45,10 +45,15 @@ def preview_session_guard(get_response):
             not request.user.is_authenticated
             or not preview_allowed(request, request.user.mobile)
             or request.session.get("preview_mobile") != request.user.mobile
+            or request.session.get("mobile_session_version") != mobile_session_version(request.user)
         ):
             auth.logout(request)
         return get_response(request)
     return middleware
+
+
+def mobile_session_version(user):
+    return str(user.session_version) if user.session_version else None
 
 
 def invitation_signer(*, salt="accounts.wash-invitation.v1"):
@@ -81,7 +86,8 @@ def safe_destination(value):
     allowed = (welcome_url, welcome_url + "#start", reverse("marketer_application"),
                reverse("marketer_requests"), reverse("marketer_dashboard"), reverse("wash_enrollment_requests"),
                reverse("marketer_washes"), reverse("owner_washes"), reverse("admin_dashboard"),
-               reverse("customer_survey_inbox"))
+               reverse("customer_survey_inbox"), reverse("customer_dashboard"), reverse("customer_profile"),
+               reverse("customer_washes"), reverse("customer_account"))
     if value in allowed:
         return value
     if not isinstance(value, str):
@@ -103,7 +109,7 @@ def safe_destination(value):
     elif match.url_name in ("wash_enrollment_review", "marketer_wash_edit", "owner_wash_dashboard",
                             "admin_invitation", "admin_requests", "admin_review", "admin_list", "admin_home",
                             "wash_status", "wash_qr", "wash_qr_svg", "customer_requests", "customer_review",
-                            "visit_review", "customer_survey"):
+                            "visit_review", "customer_survey", "customer_wash_detail"):
         if all(0 < key < 2**63 for key in match.kwargs.values()) and value == reverse(match.url_name, kwargs=match.kwargs):
             return value
     return welcome_url
@@ -130,6 +136,13 @@ def owned_washes(user):
     )
 
 
+def has_customer_panel(user):
+    return user.is_authenticated and user.is_active and (
+        CustomerMembership.approved_for(user.pk).exists()
+        or CustomerRequest.objects.filter(customer=user, kind="Registration").exists()
+    )
+
+
 @never_cache
 @require_safe
 def welcome(request):
@@ -139,6 +152,7 @@ def welcome(request):
         "marketer": active_marketer(request.user),
         "wash_owner": owned_washes(request.user).exists(),
         "wash_admin": request.user.is_authenticated and admin_memberships(request.user).exists(),
+        "has_customer_panel": has_customer_panel(request.user),
         "has_customer_surveys": (
             request.user.is_authenticated and Visit.survey_eligible_for(request.user.pk).exists()
         ),
@@ -258,10 +272,7 @@ def scanned_wash(scan, scan_id, now):
 
 
 def approved_membership(customer_id, wash_id):
-    return CustomerMembership.objects.select_related("registration").filter(
-        customer_id=customer_id, wash_id=wash_id, registration__status="Approved",
-        registration__customer_id=customer_id, registration__wash_id=wash_id,
-    ).first()
+    return CustomerMembership.approved_for(customer_id).select_related("registration").filter(wash_id=wash_id).first()
 
 
 def request_page(request, scan_id, customer, scan, now, form=None, action=None):
@@ -292,7 +303,7 @@ def request_page(request, scan_id, customer, scan, now, form=None, action=None):
             return redirect("welcome")
         if action == "visit" and not context["waiting"]:
             CustomerRequest.objects.create(customer=customer, wash=wash, scan_id=scan_id, kind="Visit",
-                                           full_name=member.registration.full_name, mobile=customer.mobile,
+                                           full_name=customer.full_name or member.registration.full_name, mobile=customer.mobile,
                                            submitted_at=now)
             return redirect("qr_destination", scan_id=scan_id)
         context["scan_seconds"] = ceil((scanned_at + timedelta(hours=1) - now).total_seconds())
@@ -446,6 +457,10 @@ def customer_review(request, pk, request_id):
             if kind == "Registration":
                 membership = CustomerMembership.objects.create(customer_id=item.customer_id, wash_id=pk,
                                                                registration=item, joined_at=now)
+                customer = users[item.customer_id]
+                if not customer.full_name:
+                    customer.full_name = item.full_name
+                    customer.save(update_fields=["full_name"])
             Visit.objects.create(membership=membership, request=item, approved_at=now)
     return redirect(request.resolver_match.url_name, pk=pk, request_id=request_id)
 
@@ -459,15 +474,19 @@ WASH_STATUSES = {
 
 def wash_status_context(pk):
     report = CarWashStatus.current_for(pk)
+    display = status_display(report.status if report else None, report.reported_at if report else None, timezone.now())
+    return {"report": report if display["remaining_ms"] else None, **display}
+
+
+def status_display(status, reported_at, now):
     remaining = 0
-    if report:
-        remaining = ceil((report.reported_at + report.validity - timezone.now()).total_seconds() * 1000)
-    if remaining <= 0:
-        report = None
+    if reported_at and reported_at <= now:
+        remaining = max(0, ceil((reported_at + CarWashStatus.validity - now).total_seconds() * 1000))
     return {
-        "report": report,
-        "remaining_ms": max(0, remaining),
-        "appearance": WASH_STATUSES[report.status] if report else ("وضعیت معتبر در دسترس نیست", "#788995", "#f0f3f5"),
+        "remaining_ms": remaining,
+        "appearance": WASH_STATUSES[status] if remaining else ("وضعیت معتبر در دسترس نیست", "#788995", "#f0f3f5"),
+        "status_label": CarWashStatus.Status(status).label if remaining else "وضعیت اعلام نشده است",
+        "status_age": int((now - reported_at).total_seconds() // 60) if remaining else None,
     }
 
 
@@ -917,12 +936,243 @@ def logout(request):
     return redirect("login")
 
 
+def customer_name(user):
+    if user.full_name:
+        return user.full_name
+    return CustomerRequest.objects.filter(customer=user, kind="Registration").order_by(
+        "submitted_at", "pk",
+    ).values_list("full_name", flat=True).first() or ""
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def customer_dashboard(request):
+    if not has_customer_panel(request.user):
+        raise PermissionDenied
+    return render(request, "accounts/customer_dashboard.html", {"customer_name": customer_name(request.user)})
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def customer_account(request):
+    if not has_customer_panel(request.user):
+        raise PermissionDenied
+    return render(request, "accounts/customer_account.html")
+
+
+def valid_customer_fields(request, fields):
+    return not request.FILES and set(request.POST) - {"csrfmiddlewaretoken"} == fields and all(
+        len(request.POST.getlist(field)) == 1 for field in fields
+    )
+
+
+MOBILE_CHANGE = MobileOTP.Purpose.MOBILE_CHANGE
+PROFILE_CHANGE_KEY = "customer_mobile_change"
+
+
+@never_cache
+@require_http_methods(["GET", "HEAD", "POST"])
+@login_required(login_url="login")
+@sensitive_post_parameters()
+@sensitive_variables()
+def customer_profile(request):
+    if not has_customer_panel(request.user):
+        raise PermissionDenied
+    user = request.user
+    name = customer_name(user)
+    if request.method != "POST":
+        form = CustomerProfileForm(initial={"full_name": name, "mobile": user.mobile}, auto_id="f-22-%s")
+    else:
+        if not valid_customer_fields(request, {"full_name", "mobile"}):
+            return HttpResponseBadRequest("اطلاعات پروفایل معتبر نیست.")
+        form = CustomerProfileForm(request.POST, auto_id="f-22-%s")
+        if form.is_valid():
+            return save_customer_profile(request, form, name)
+    return render(request, "accounts/customer_profile.html", {
+        "form": form, "customer_name": name,
+        "saved": request.session.pop("customer_profile_saved", None) if request.method == "GET" else None,
+    })
+
+
+@sensitive_variables()
+def save_customer_profile(request, form, name):
+    user = request.user
+    mobile = form.cleaned_data["mobile"]
+    new_name = form.cleaned_data["full_name"]
+    if mobile == user.mobile:
+        updated = User.objects.filter(
+            pk=user.pk, is_active=True, mobile=mobile, session_version=user.session_version,
+        ).update(full_name=new_name)
+        if not updated:
+            raise PermissionDenied
+        request.session.pop(PROFILE_CHANGE_KEY, None)
+        request.session["customer_profile_saved"] = "اطلاعات شما به‌روز شد."
+        return redirect("customer_profile")
+    if not preview_allowed(request, mobile):
+        form.add_error("mobile", "تأیید این شماره در حال حاضر در دسترس نیست.")
+    elif User.objects.filter(mobile=mobile).exists():
+        form.add_error("mobile", "این شماره همراه قابل استفاده نیست.")
+    else:
+        challenge, preview, sent = MobileOTP.issue(mobile, purpose=MOBILE_CHANGE)
+        if sent:
+            request.session[PROFILE_CHANGE_KEY] = {
+                "user": user.pk, "previous": user.mobile, "mobile": mobile,
+                "challenge": challenge, "name": new_name, "version": mobile_session_version(user),
+            }
+            return render_mobile_change(request, mobile, CodeForm(), preview=preview)
+        form.add_error("mobile", "ارسال مجدد ۵ دقیقه پس از ارسال قبلی امکان‌پذیر است.")
+    return render(request, "accounts/customer_profile.html", {"form": form, "customer_name": name})
+
+
+@sensitive_variables()
+def render_mobile_change(request, mobile, form, *, preview=None, notice=None):
+    return render(request, "accounts/verify.html", {
+        "mobile": mobile, "form": form, "preview": preview, "notice": notice, "mobile_change": True,
+    })
+
+
+@never_cache
+@require_http_methods(["GET", "HEAD", "POST"])
+@login_required(login_url="login")
+@sensitive_post_parameters()
+@sensitive_variables()
+def customer_mobile_verify(request):
+    change = request.session.get(PROFILE_CHANGE_KEY)
+    if (not change or change["user"] != request.user.pk or change["previous"] != request.user.mobile
+            or change["version"] != mobile_session_version(request.user)):
+        return redirect("customer_profile")
+    mobile = change["mobile"]
+    if not preview_allowed(request, mobile):
+        raise PermissionDenied
+    if request.method != "POST":
+        return render_mobile_change(request, mobile, CodeForm())
+    if not valid_customer_fields(request, {"stage", "code"}):
+        return HttpResponseBadRequest("اطلاعات تأیید شماره معتبر نیست.")
+    stage = request.POST.get("stage")
+    if stage == "edit":
+        request.session.pop(PROFILE_CHANGE_KEY, None)
+        return redirect("customer_profile")
+    if stage == "resend":
+        if User.objects.filter(mobile=mobile).exists():
+            request.session.pop(PROFILE_CHANGE_KEY, None)
+            return render_mobile_change(request, mobile, CodeForm(), notice="این شماره همراه قابل استفاده نیست.")
+        challenge, preview, sent = MobileOTP.issue(mobile, purpose=MOBILE_CHANGE)
+        if sent:
+            request.session[PROFILE_CHANGE_KEY] = {**change, "challenge": challenge}
+        notice = None if sent else "ارسال مجدد ۵ دقیقه پس از ارسال قبلی امکان‌پذیر است."
+        return render_mobile_change(request, mobile, CodeForm(), preview=preview, notice=notice)
+    if stage != "verify":
+        return HttpResponseBadRequest("اطلاعات تأیید شماره معتبر نیست.")
+    form = CodeForm(request.POST)
+    if form.is_valid():
+        result = change_customer_mobile(change, form.cleaned_data["code"])
+        if result is None:
+            form.add_error("code", "کد تأیید نادرست یا منقضی شده است.")
+        else:
+            request.session.pop(PROFILE_CHANGE_KEY, None)
+            if result is False:
+                form.add_error("code", "تغییر شماره انجام نشد. شماره همراه را دوباره بررسی کنید.")
+            else:
+                request.session.cycle_key()
+                request.session["preview_mobile"] = mobile
+                request.session["mobile_session_version"] = str(result)
+                request.session["customer_profile_saved"] = "شماره همراه شما به‌روز شد."
+                return redirect("customer_profile")
+    return render_mobile_change(request, mobile, form)
+
+
+@transaction.atomic
+@sensitive_variables()
+def change_customer_mobile(change, code):
+    mobile = change["mobile"]
+    if not MobileOTP.verify(mobile, change["challenge"], code, purpose=MOBILE_CHANGE):
+        return None
+    user = User.objects.select_for_update().filter(pk=change["user"], is_active=True).first()
+    if (not user or user.mobile != change["previous"] or mobile_session_version(user) != change["version"]
+            or User.objects.filter(mobile=mobile).exists()):
+        return False
+    user.mobile = mobile
+    user.full_name = change["name"]
+    user.session_version = uuid4()
+    try:
+        with transaction.atomic():
+            user.save(update_fields=["mobile", "full_name", "session_version"])
+    except IntegrityError as error:
+        if getattr(getattr(error.__cause__, "diag", None), "constraint_name", None) != "accounts_user_mobile_key":
+            raise
+        return False
+    return user.session_version
+
+
+def customer_wash_rows(user):
+    latest = CarWashStatus.latest_reports().filter(wash_id=OuterRef("wash_id"))
+    visits = Q(visit__request__status=CustomerRequest.Status.APPROVED,
+               visit__request__customer_id=user.pk, visit__request__wash_id=F("wash_id"))
+    return CustomerMembership.approved_for(user.pk).select_related("wash").annotate(
+        visit_count=Count("visit", filter=visits),
+        latest_visit=Max("visit__approved_at", filter=visits),
+        reported_status=Subquery(latest.values("status")[:1]),
+        reported_at=Subquery(latest.values("reported_at")[:1]),
+    ).order_by("wash__name", "wash_id")
+
+
+def customer_wash_display(membership, now):
+    membership.status_display = status_display(membership.reported_status, membership.reported_at, now)
+    return membership
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def customer_washes(request):
+    now = timezone.now()
+    memberships = [customer_wash_display(row, now) for row in customer_wash_rows(request.user)]
+    if not memberships and not has_customer_panel(request.user):
+        raise PermissionDenied
+    return render(request, "accounts/customer_washes.html", {"memberships": memberships})
+
+
+@never_cache
+@require_http_methods(["GET", "HEAD", "POST"])
+@login_required(login_url="login")
+def customer_wash_detail(request, pk):
+    if not 0 < pk < 2**63:
+        raise Http404
+    if request.method == "POST":
+        value = posted_choice(request, "promo_enabled", ("yes", "no"))
+        if not value:
+            return HttpResponseBadRequest("تنظیم پیام تبلیغاتی معتبر نیست.")
+        updated = CustomerMembership.approved_for(request.user.pk).filter(wash_id=pk).update(promo_enabled=value == "yes")
+        if not updated:
+            raise Http404
+        return redirect("customer_wash_detail", pk=pk)
+    membership = get_object_or_404(customer_wash_rows(request.user), wash_id=pk)
+    customer_wash_display(membership, timezone.now())
+    coordinates = f"{membership.wash.latitude},{membership.wash.longitude}"
+    return render(request, "accounts/customer_wash_detail.html", {
+        "membership": membership, "wash": membership.wash, "coordinates": coordinates,
+        "directions_url": "https://www.google.com/maps/dir/?" + urlencode({"api": 1, "destination": coordinates}),
+    })
+
+
 def invalid_stage(request):
     form = LoginForm(data={})
     form.fields["mobile"].error_messages["required"] = (
         "اطلاعات فرم معتبر نیست. شماره همراه را دوباره وارد کنید."
     )
     return render(request, "accounts/login.html", {"form": form}, status=400)
+
+
+def signed_in_destination(user, destination):
+    if destination:
+        return safe_destination(destination)
+    if has_customer_panel(user) and not (
+        active_admin(user) or active_marketer(user) or owned_washes(user).exists() or admin_memberships(user).exists()
+    ):
+        return reverse("customer_dashboard")
+    return reverse("welcome")
 
 
 @never_cache
@@ -981,9 +1231,10 @@ def login(request):
                         mobile=mobile, defaults={"password": lambda: make_password(None)}
                     )
                     if user.is_active:
-                        destination = safe_destination(request.session.pop("destination", None))
+                        destination = signed_in_destination(user, request.session.pop("destination", None))
                         auth.login(request, user)
                         request.session["preview_mobile"] = mobile
+                        request.session["mobile_session_version"] = mobile_session_version(user)
                         return redirect(destination)
                     valid = False
             if not valid:

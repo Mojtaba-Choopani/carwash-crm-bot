@@ -1,0 +1,19 @@
+{% extends "accounts/base.html" %}
+{% block title %}حساب کاربری{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مشتری" customer=True current="account" %}{% endblock %}
+{% block content %}
+{% include "accounts/components/customer_back.html" with route="customer_dashboard" only %}
+<h2>حساب کاربری</h2>
+<p>مشتری</p>
+{% url "customer_profile" as destination %}
+{% include "accounts/components/card.html" with icon="user" label="پروفایل من" href=destination only %}
+<form method="post" action="{% url 'logout' %}">
+  {% csrf_token %}
+  <button type="submit" class="entry account-action">
+    <span class="badge c2">{% include "accounts/components/icon.html" with name="left" %}</span>
+    <span><b>خروج از حساب</b></span>
+    {% include "accounts/components/icon.html" with name="left" %}
+  </button>
+</form>
+<a href="{% url 'welcome' %}">صفحهٔ خوش‌آمدگویی</a>
+{% endblock %}

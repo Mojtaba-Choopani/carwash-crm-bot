@@ -26,7 +26,7 @@ from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest
 from .views import invitation_signer, marketer_dashboard, safe_destination
 from .models import CarWashStatus, WashAdmin, WashAdminRequest
 from .models import CustomerMembership, CustomerRequest, Survey, Visit
-from .views import ADMIN_SALT, QR_SALT, qr_target
+from .views import ADMIN_SALT, QR_SALT, change_customer_mobile, qr_target
 
 
 class PostgreSQLRunner(DiscoverRunner):
@@ -2036,8 +2036,166 @@ class SurveyTests(RegistrationFixtures, TestCase):
 
 @override_settings(LOCAL_OTP_PREVIEW=True, APPCARWASH_INVITATION_SIGNING_KEY="isolated-test-key",
                    APPCARWASH_QR_BASE_URL="https://wash.example",
+                   PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000", "09150000000"})
+class CustomerPanelTests(RegistrationFixtures, TestCase):
+    profile = "/customer/profile/"
+    verify = "/customer/profile/mobile/"
+    new_mobile = "09150000000"
+
+    def issue_change(self, client=None):
+        client = client or self.person_client
+        with patch("accounts.models.secrets.randbelow", return_value=12345):
+            return client.post(self.profile, {"full_name": "نام تازه", "mobile": self.new_mobile})
+
+    def test_dashboard_destination_and_empty_memberships(self):
+        self.assertEqual(self.person_client.get("/customer/").status_code, 403)
+        self.register()
+        self.assertContains(self.person_client.get("/customer/"), "کارواش‌های من")
+        self.assertContains(self.person_client.get("/customer/washes/"), "عضویت تأییدشده ندارید")
+        self.assertContains(self.person_client.get("/customer/surveys/"), "پیامی ندارید")
+        guest = Client()
+        with patch("accounts.models.secrets.randbelow", return_value=12345):
+            otp = guest.post("/", {"mobile": self.person.mobile})
+        data = {"number": otp.context["number"], "stage": "verify", "code": "12345"}
+        self.assertRedirects(guest.post("/", data), "/customer/")
+        entry = reverse("customer_wash_detail", args=[self.wash.pk])
+        self.assertEqual(safe_destination(entry), entry)
+
+    def test_batched_washes_visits_status_and_details_isolation(self):
+        first = self.joined(self.person, self.wash)
+        self.joined(self.person, self.second)
+        self.joined(self.other, self.wash)
+        now = timezone.now()
+        CarWashStatus.objects.create(wash=self.wash, reported_by=self.owner, status="Busy",
+                                     reported_at=now - timedelta(hours=1))
+        report = CarWashStatus.objects.create(wash=self.second, reported_by=self.other, status="Quiet",
+                                              reported_at=now - timedelta(minutes=59))
+        with patch("accounts.views.timezone.now", return_value=now), CaptureQueriesContext(connection) as captured:
+            response = self.person_client.get("/customer/washes/")
+        rows = {row.pk: row for row in response.context["memberships"]}
+        self.assertEqual([row.visit_count for row in rows.values()], [1, 1])
+        self.assertEqual(rows[first.pk].latest_visit, first.joined_at)
+        self.assertEqual(rows[first.pk].status_display["remaining_ms"], 0)
+        self.assertEqual(next(row for row in rows.values() if row.wash_id == report.wash_id)
+                         .status_display["remaining_ms"], 60000)
+        self.assertEqual(sum('FROM "accounts_customermembership"' in query["sql"] for query in captured), 1)
+        detail = reverse("customer_wash_detail", args=[self.wash.pk])
+        self.assertContains(self.person_client.get(detail), "destination=35.000000%2C51.000000")
+        self.assertEqual(self.owner_client.get(detail).status_code, 404)
+
+    def test_preference_and_name_writes_require_csrf_and_preserve_history(self):
+        first = self.joined(self.person, self.wash)
+        second = self.joined(self.person, self.second)
+        path = reverse("customer_wash_detail", args=[self.wash.pk])
+        strict = self.signed(self.person, strict=True)
+        self.assertEqual(strict.post(path, {"promo_enabled": "no"}).status_code, 403)
+        self.assertEqual(strict.post(self.profile, {"full_name": "نام تازه", "mobile": self.person.mobile}).status_code, 403)
+        self.assertEqual(self.owner_client.post(path, {"promo_enabled": "no"}).status_code, 404)
+        self.assertEqual(self.person_client.post(path, {"promo_enabled": ["yes", "no"]}).status_code, 400)
+        self.assertRedirects(self.person_client.post(path, {"promo_enabled": "no"}), path)
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertFalse(first.promo_enabled)
+        self.assertTrue(second.promo_enabled)
+        self.assertRedirects(self.person_client.post(self.profile, {
+            "full_name": "  نام تازه  ", "mobile": "۰۹۱۴۰۰۰۰۰۰۰",
+        }), self.profile)
+        self.person.refresh_from_db()
+        self.assertEqual(self.person.full_name, "نام تازه")
+        self.assertEqual(first.registration.full_name, "مشتری")
+
+    def test_mobile_change_preserves_multi_role_identity_and_revokes_other_session(self):
+        first = self.joined(self.person, self.wash)
+        visit = Visit.objects.get(membership=first)
+        Survey.objects.create(visit=visit, rating=4)
+        Marketer.objects.create(user=self.person)
+        other_session = self.signed(self.person)
+        old_key = self.person_client.session.session_key
+        page = self.issue_change()
+        self.assertTemplateUsed(page, "accounts/verify.html")
+        self.assertRedirects(other_session.post(self.verify, {"stage": "verify", "code": "12345"}), self.profile)
+        payload = {"stage": "verify", "code": "۱۲۳۴۵"}
+        self.assertRedirects(self.person_client.post(self.verify, payload), self.profile)
+        self.assertNotEqual(self.person_client.session.session_key, old_key)
+        self.assertEqual(self.person_client.session[SESSION_KEY], str(self.person.pk))
+        self.assertRedirects(other_session.get("/marketer/"), "/?next=/marketer/", fetch_redirect_response=False)
+        self.assertRedirects(self.person_client.post(self.verify, payload), self.profile)
+        self.person.refresh_from_db()
+        self.assertEqual((self.person.mobile, self.person.full_name), (self.new_mobile, "نام تازه"))
+        self.assertEqual(User.objects.count(), 3)
+        self.assertEqual(Survey.objects.get(visit=visit).rating, 4)
+        self.assertEqual(first.registration.mobile, "09140000000")
+        self.assertTrue(Marketer.objects.filter(user=self.person).exists())
+        self.assertContains(self.person_client.get("/customer/surveys/"), "نظرسنجی پس از مراجعه")
+
+    def test_mobile_change_does_not_accept_login_codes_or_exceed_attempt_limit(self):
+        self.joined(self.person, self.wash)
+        with patch("accounts.models.secrets.randbelow", return_value=12345):
+            challenge, _, _ = MobileOTP.issue(self.new_mobile)
+        self.assertFalse(MobileOTP.verify(self.new_mobile, challenge, "12345", purpose=MobileOTP.Purpose.MOBILE_CHANGE))
+        self.assertContains(self.issue_change(), "ارسال مجدد ۵ دقیقه")
+        MobileOTP.objects.filter(pk=self.new_mobile).update(sent_at=timezone.now() - timedelta(minutes=5))
+        self.assertTemplateUsed(self.issue_change(), "accounts/verify.html")
+        otp = MobileOTP.objects.get(pk=self.new_mobile)
+        self.assertFalse(MobileOTP.verify(self.new_mobile, otp.challenge, "12345"))
+        request = {"stage": "verify", "code": "99999"}
+        for _ in range(5):
+            self.assertContains(self.person_client.post(self.verify, request), "کد تأیید نادرست")
+        self.assertContains(self.person_client.post(self.verify, {**request, "code": "12345"}), "کد تأیید نادرست")
+        otp.refresh_from_db()
+        self.assertEqual(otp.failures, 5)
+        self.person.refresh_from_db()
+        self.assertEqual(self.person.mobile, "09140000000")
+
+    def test_expiry_and_target_taken_after_dispatch(self):
+        self.joined(self.person, self.wash)
+        self.issue_change()
+        sent_at = MobileOTP.objects.get(pk=self.new_mobile).sent_at
+        request = {"stage": "verify", "code": "12345"}
+        with patch("accounts.models.timezone.now", return_value=sent_at + timedelta(minutes=5)):
+            self.assertContains(self.person_client.post(self.verify, request), "کد تأیید نادرست یا منقضی")
+            with patch("accounts.models.secrets.randbelow", return_value=12345):
+                self.person_client.post(self.verify, {**request, "stage": "resend"})
+            User.objects.create(mobile=self.new_mobile)
+            self.assertContains(self.person_client.post(self.verify, request), "تغییر شماره انجام نشد")
+        self.person.refresh_from_db()
+        self.assertEqual(self.person.mobile, "09140000000")
+        self.assertEqual(MobileOTP.objects.get(pk=self.new_mobile).digest, "")
+
+
+@override_settings(LOCAL_OTP_PREVIEW=True, APPCARWASH_INVITATION_SIGNING_KEY="isolated-test-key",
+                   APPCARWASH_QR_BASE_URL="https://wash.example",
                    PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"})
 class RegistrationRaceTests(RegistrationFixtures, TransactionTestCase):
+    def test_mobile_change_concurrent_confirmations_update_same_account_once(self):
+        codes = ("12345", "54321")
+        targets = ("09150000000", "09160000000")
+        changes = []
+        for mobile, code in zip(targets, codes):
+            with patch("accounts.models.secrets.randbelow", return_value=int(code)):
+                challenge, _, _ = MobileOTP.issue(mobile, purpose=MobileOTP.Purpose.MOBILE_CHANGE)
+            changes.append({
+                "user": self.person.pk, "previous": self.person.mobile, "mobile": mobile,
+                "challenge": challenge, "name": "نام تازه", "version": None,
+            })
+        barrier = Barrier(2)
+
+        def verify(change, code):
+            try:
+                barrier.wait(timeout=10)
+                return change_customer_mobile(change, code)
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [pool.submit(verify, change, code) for change, code in zip(changes, codes)]
+            results = [result.result(timeout=15) for result in results]
+        self.assertIn(False, results)
+        self.person.refresh_from_db()
+        self.assertIn(self.person.mobile, targets)
+        self.assertIn(self.person.session_version, results)
+        self.assertEqual(MobileOTP.objects.filter(mobile__in=targets, digest="").count(), 2)
+
     def test_concurrent_surveys_preserve_one_response(self):
         visit = Visit.objects.get(membership=self.joined(self.person, self.wash))
         path = reverse("customer_survey", args=[visit.pk])
@@ -2114,8 +2272,11 @@ class IdentityTests(SimpleTestCase):
         self.assertEqual(User._meta.get_field("mobile").max_length, 11)
         self.assertEqual(
             {field.name for field in User._meta.concrete_fields},
-            {"id", "mobile", "password", "last_login", "is_active"},
+            {"id", "mobile", "password", "last_login", "is_active", "full_name", "session_version"},
         )
+        self.assertEqual(User._meta.get_field("full_name").max_length, 300)
+        self.assertIsInstance(User._meta.get_field("session_version"), models.UUIDField)
+        self.assertFalse(User._meta.get_field("session_version").editable)
         relation = User._meta.get_field("marketerrequest")
         self.assertTrue(relation.one_to_many)
         self.assertIs(relation.related_model, MarketerRequest)

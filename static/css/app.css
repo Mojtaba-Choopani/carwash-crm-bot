@@ -193,6 +193,12 @@ dd { margin:0 0 8px; color:var(--muted) }
 .registration { margin-top:10px }
 .registration a { display:flex; flex-wrap:wrap; gap:6px; align-items:center; min-height:44px }
 .wash-state { border-radius:9px; padding:11px; margin:10px 0 }
+.customer-wash-state { border-radius:9px; padding:11px }
+.customer-visit-count { margin:12px 0 }
+.promo-active { color:var(--green) }
+.customer-washes-link { display:inline-flex; align-items:center }
+.account-action { width:100%; text-align:right }
+.row:has(.switch) .switch { min-height:28px; }
 .status-card b { font-size:17px }
 .status-card span { display:block; font-size:13px; color:var(--ink) }
 .status-card[aria-pressed=true] { border:2px solid currentColor }

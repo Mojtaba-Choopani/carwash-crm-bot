@@ -1,5 +1,8 @@
 {% url "welcome" as home_url %}
+{% url "welcome" as account_url %}
 {% if customer %}
+  {% url "customer_dashboard" as home_url %}
+  {% url "customer_account" as account_url %}
   {% url "customer_survey_inbox" as messages_url %}
 {% elif marketing %}
   {% url "marketer_dashboard" as home_url %}
@@ -26,9 +29,11 @@
   {% if owner and wash.id or home_route == "owner_wash_dashboard" %}
     <span class="navitem" aria-disabled="true">{% include "accounts/components/icon.html" with name="users" %}مشتریان</span>
     <a class="navitem{% if current == 'qr' %} current{% endif %}" href="{% if wash_key %}{% url 'wash_qr' wash_key %}{% else %}{% url 'wash_qr' wash.id %}{% endif %}">{% include "accounts/components/icon.html" with name="qr" %}کد QR</a>
+  {% elif customer %}
+    <a class="navitem{% if current == 'washes' %} current{% endif %}" href="{% url 'customer_washes' %}">{% include "accounts/components/icon.html" with name="car" %}کارواش‌ها</a>
   {% elif marketing %}
     <a class="navitem{% if current == 'washes' %} current{% endif %}" href="{% url 'marketer_washes' %}">{% include "accounts/components/icon.html" with name="car" %}کارواش‌ها</a>
   {% endif %}
   {% if messages_url %}<a class="navitem{% if current == 'messages' %} current{% endif %}" href="{{ messages_url }}">{% include "accounts/components/icon.html" with name="bell" %}پیام‌ها</a>{% endif %}
-  <a class="navitem" href="{% url 'welcome' %}#account">{% include "accounts/components/icon.html" with name="user" %}حساب من</a>
+  <a class="navitem{% if current == 'account' %} current{% endif %}" href="{{ account_url }}{% if not customer %}#account{% endif %}">{% include "accounts/components/icon.html" with name="user" %}حساب من</a>
 </nav>

@@ -4,7 +4,7 @@
 {% block shell %}{% include "accounts/components/navigation.html" with role="مشتری" customer=True current="messages" %}{% endblock %}
 {% block content %}
 <div class="lead">
-  <a class="icon" href="{% url 'welcome' %}" aria-label="بازگشت">{% include "accounts/components/icon.html" with name="back" %}</a>
+  <a class="icon" href="{% url 'customer_dashboard' %}" aria-label="بازگشت">{% include "accounts/components/icon.html" with name="back" %}</a>
   <small>مشتری</small>
 </div>
 <h2>پیام‌ها و درخواست‌ها</h2><p class="muted">مشتری</p>

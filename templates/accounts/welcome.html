@@ -22,7 +22,11 @@
       {% url "marketer_requests" as destination %}
 {% include "accounts/components/card.html" with layout="entry" icon="mail" label="درخواست‌های بازاریابی" description="" tone="0" href=destination only %}
     {% endif %}
-    {% if has_customer_surveys %}
+    {% if has_customer_panel %}
+      {% url "customer_dashboard" as destination %}
+      {% include "accounts/components/card.html" with icon="user" label="پنل مشتری" description="کارواش‌ها، پروفایل و پیام‌های من" tone=0 href=destination only %}
+    {% endif %}
+    {% if has_customer_surveys and not has_customer_panel %}
       {% url "customer_survey_inbox" as destination %}
       {% include "accounts/components/card.html" with icon="mail" label="پیام‌های من" description="نظرسنجی پس از مراجعه" tone=1 href=destination only %}
     {% endif %}

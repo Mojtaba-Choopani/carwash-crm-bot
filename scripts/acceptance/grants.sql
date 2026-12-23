@@ -27,8 +27,9 @@ GRANT SELECT (id, enrollment_id, name, manager_first_name, manager_last_name, ma
     address, description, latitude, longitude),
     UPDATE (name, manager_first_name, manager_last_name, manager_mobile, address, description, latitude, longitude)
     ON public.accounts_carwash TO appcarwash_acceptance_app;
-GRANT UPDATE (last_login) ON public.accounts_user TO appcarwash_acceptance_app;
-GRANT UPDATE (challenge, digest, sent_at, failures) ON public.accounts_mobileotp TO appcarwash_acceptance_app;
+GRANT UPDATE (last_login, full_name, mobile, session_version) ON public.accounts_user TO appcarwash_acceptance_app;
+GRANT UPDATE (challenge, digest, sent_at, failures, purpose) ON public.accounts_mobileotp TO appcarwash_acceptance_app;
+GRANT UPDATE (promo_enabled) ON public.accounts_customermembership TO appcarwash_acceptance_app;
 GRANT UPDATE (status, reviewed_at) ON public.accounts_carwashenrollmentrequest TO appcarwash_acceptance_app;
 GRANT UPDATE (status, reviewed_by_id, reviewed_at) ON public.accounts_customerrequest,
     public.accounts_marketerrequest, public.accounts_washadminrequest TO appcarwash_acceptance_app;
