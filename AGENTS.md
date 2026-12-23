@@ -16,17 +16,16 @@ Use appcarwash-slice to plan the whole section. Review the relevant Phase 1 requ
 
 One explicit implementation approval covers all necessary work within the approved section, including local database connections, in-scope fixes and retesting through Step 3. Complete it without additional patch, database, testing or preview approval requests.
 
-* Implement the source and template changes. Generate and inspect migrations, review SQL and migration plans, verify database targets and roles, apply approved local schema changes and grant only the minimum required PostgreSQL privileges.
+* Implement the source and template changes. Generate and inspect migrations, review SQL and migration plans, verify database targets and roles, apply approved local schema changes and grant only the minimum required PostgreSQL privileges. Verify applied migrations and effective grants where changed.
 * Preserve existing development data. Prepare necessary local acceptance data through real application workflows with designated synthetic identities. Run all automated database tests on isolated PostgreSQL test databases.
 * Run Django and migration consistency checks. Target changed logic during development. At completion, run the entire project backend suite from scratch against isolated PostgreSQL once, including all previous and new business logic, security, database integrity and concurrency tests. Repeat only if subsequent changes invalidate the results. Never weaken regression coverage to reduce cost.
-* Reuse Playwright setup and authentication helpers. Test essential success, failure and authorization paths in the current section and directly affected components only. Skip unrelated accepted workflows and duplicate backend cases unless browser-specific behavior requires verification.
-* Apply appcarwash-ui for scoped UI verification and evidence. The owner makes the final subjective visual assessment.
-* Inspect the diff and use appcarwash-check for security and acceptance review. Correct in-scope defects and rerun affected checks. Start the local preview using existing secure configuration and prepare the manual acceptance accounts and scenarios.
+* Use appcarwash-ui for lightweight DOM checks limited to changed and directly affected components. Reuse Playwright setup and authentication helpers only for essential browser-specific cases that backend tests or manual acceptance cannot verify reliably. Avoid duplicate browser journeys and routine screenshots.
+* Review the complete in-scope diff, including new files, and use appcarwash-check for code, security and acceptance review. Correct in-scope defects and rerun affected checks. Record the reviewed revision or diff, concise verification evidence and the approved implementation file scope in the handoff. Start the local preview using existing secure configuration and prepare the manual acceptance accounts and scenarios.
 * Leave STATE.md acceptance recording and all staging, commits and pushes for Step 4.
 
 ### 3. Manual acceptance
 
-Provide a concise Persian checklist with the tested revision, launch command, preview URL, test accounts, starting conditions, actions, expected results and relevant edge cases. Protect secrets. Wait for explicit owner acceptance. Resolve reported in-scope defects under the existing implementation approval, rerun affected tests and return the corrected revision for acceptance. Never claim manual acceptance for the owner or treat automated success as manual PASS.
+Give the owner a short numbered Persian checklist for routine UI interactions, navigation, forms and visual comparison against the reference. Include the tested revision, launch command, preview and relevant page URLs, synthetic test accounts, starting conditions, expected results and relevant edge cases. Mark delegated checks PENDING manual acceptance until the owner reports results. Protect secrets. Wait for explicit owner acceptance. Resolve reported in-scope defects under the existing implementation approval, rerun affected tests and return the corrected revision for acceptance. Never claim manual acceptance for the owner or treat automated success as manual PASS.
 
 After acceptance, summarize the exact proposed files and hunks, remaining risks and proposed commit message. Wait for one explicit publication approval. The owner may leave work uncommitted.
 
@@ -34,7 +33,7 @@ After acceptance, summarize the exact proposed files and hunks, remaining risks 
 
 One publication approval after manual acceptance covers all operations below without intermediate approval requests.
 
-* Complete the final code and security review. Update STATE.md with the accepted results, evidence, explicit waivers, remaining risks and next action. Preserve unrelated edits. Review the complete diff, including new files.
+* Reuse valid Step 2 evidence for final code and security review. Review unverified or subsequently changed items, including new files, and repeat tests or database inspections only where evidence is missing or invalidated. Update STATE.md with the accepted results, evidence, explicit waivers, remaining risks and next action. Preserve unrelated edits.
 * Selectively stage only approved files and hunks. Verify the staged paths and contents and run git diff --cached --check. Create one meaningful conventional commit.
 * Verify the branch, commit parent and actual remote main with git ls-remote. Push normally to origin/main only when the update is a fast-forward. Verify the actual remote hash again, agreement with HEAD and local origin/main, zero ahead/behind and the final index state. Report the full commit hash and synchronization status.
 
@@ -71,4 +70,4 @@ Keep unresolved work open. Completion requires traced requirements, verified che
 * Explain results briefly in Persian. Write engineering records, execution prompts, shell and PowerShell commands, and code comments in English.
 * Reuse approved analysis and verified findings. Do not repeat Step 1 during implementation. Search relevant sections and dependencies with bounded output. Summarize successful checks and inspect detailed logs only for relevant failures. Avoid repeated scans, unnecessary full reads, duplicate calls, extra agents, speculation and redundant commentary. Generate temporary reports or documentation only when the approved workflow requires them. Preserve all security and correctness checks.
 * Limit successful completion reports to 15 lines covering changed files, test counts, migration status, browser results, blockers and next action. Give details only for failures, material risks or owner decisions. Omit successful command logs and full diffs unless explicitly requested.
-* Report PASS, FAIL, BLOCKED, NOT RUN or explicitly granted WAIVED outcomes accurately. Never conceal failures or pass untested cases. Do not introduce additional user-facing phases or approval gates.
+* Report PASS, FAIL, BLOCKED, NOT RUN, PENDING manual acceptance or explicitly granted WAIVED outcomes accurately. Never conceal failures or pass untested cases. Do not introduce additional user-facing phases or approval gates.
