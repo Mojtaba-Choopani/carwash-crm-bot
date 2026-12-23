@@ -979,6 +979,18 @@ class WashEnrollmentReviewTests(TestCase):
         self.assertEqual(self.enrollment.reviewed_at, timestamp)
         self.assertEqual(CarWash.objects.count(), 1)
 
+    def test_marketer_can_approve_old_pending_enrollment(self):
+        submitted_at = timezone.now() - timedelta(days=365)
+        CarWashEnrollmentRequest.objects.filter(pk=self.enrollment.pk).update(submitted_at=submitted_at)
+
+        self.assertRedirects(self.client.post(self.path, {"decision": "approve"}), self.path)
+
+        self.enrollment.refresh_from_db()
+        self.assertEqual(self.enrollment.submitted_at, submitted_at)
+        self.assertEqual(self.enrollment.status, "Approved")
+        self.assertGreater(self.enrollment.reviewed_at, submitted_at)
+        self.assertTrue(CarWash.objects.filter(enrollment=self.enrollment).exists())
+
     def test_self_approval_is_denied_but_rejection_remains_available(self):
         own = self.make_enrollment(self.marketer, self.marketer.user, "کارواش خودم")
         path = reverse("wash_enrollment_review", kwargs={"pk": own.pk})
@@ -1309,6 +1321,20 @@ class WashAdminTests(AdminFixtures, TestCase):
         self.assertContains(self.person_client.get(self.url), "مهلت انقضا ندارد")
         self.person_client.post(self.invite(self.second), self.data)
         self.assertEqual(WashAdminRequest.objects.count(), 2)
+
+    def test_owner_can_reject_old_pending_admin_application(self):
+        submitted_at = timezone.now() - timedelta(days=400)
+        with patch("accounts.models.timezone.now", return_value=submitted_at):
+            item = WashAdminRequest.objects.create(wash=self.wash, applicant=self.person,
+                                                   full_name="نام قبلی", mobile=self.person.mobile)
+
+        self.assertEqual(self.review(item, "reject").status_code, 302)
+
+        item.refresh_from_db()
+        self.assertEqual(item.submitted_at, submitted_at)
+        self.assertEqual((item.status, item.reviewed_by_id), ("Rejected", self.owner.pk))
+        self.assertGreater(item.reviewed_at, submitted_at)
+        self.assertFalse(WashAdmin.objects.filter(wash=self.wash, user=self.person).exists())
 
     def test_review_history_and_reapply(self):
         item = self.submit()
@@ -1683,6 +1709,25 @@ class RegistrationFixtures(AdminFixtures):
                    APPCARWASH_QR_BASE_URL="https://wash.example",
                    PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"})
 class RegistrationTests(RegistrationFixtures, TestCase):
+    def test_promo_preference_is_independent_per_membership(self):
+        first = self.joined(self.person, self.wash)
+        second = self.joined(self.person, self.second)
+        second_registration_id = second.registration_id
+        second_history = Visit.objects.filter(membership=second).order_by("pk")
+        visit_fields = ("pk", "request_id", "approved_at")
+        original_history = list(second_history.values_list(*visit_fields))
+
+        first.promo_enabled = False
+        first.save(update_fields=["promo_enabled"])
+
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertFalse(first.promo_enabled)
+        self.assertTrue(second.promo_enabled)
+        self.assertEqual((second.customer_id, second.wash_id, second.registration_id),
+                         (self.person.pk, self.second.pk, second_registration_id))
+        self.assertEqual(list(second_history.values_list(*visit_fields)), original_history)
+
     def test_visit_limit_and_approval(self):
         m = self.joined(self.person, self.wash, 1)
         boundary = m.joined_at + timedelta(hours=24)
