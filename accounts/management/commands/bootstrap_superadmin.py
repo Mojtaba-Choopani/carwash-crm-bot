@@ -16,10 +16,13 @@ class Command(BaseCommand):
         if not 0 < uid < 2**63 or uid != options["confirm_user_id"]:
             raise CommandError("Supply the same verified positive user ID twice.")
         cfg = connection.settings_dict
+        target = (cfg["NAME"], cfg["USER"])
+        isolated_test = target == ("appcarwash_test", "appcarwash_test")
         if (connection.vendor != "postgresql" or cfg["HOST"] != "127.0.0.1"
-                or str(cfg["PORT"]) != "5454" or (cfg["NAME"], cfg["USER"]) not in {
+                or (not isolated_test and str(cfg["PORT"]) != "5454") or target not in {
                     ("appcarwash_dev", "appcarwash_migrator"),
                     ("appcarwash_test", "appcarwash_test"),
+                    ("appcarwash_acceptance", "appcarwash_acceptance_migrator"),
                 }):
             raise CommandError("Unexpected provisioning target.")
         with transaction.atomic():
@@ -31,7 +34,7 @@ class Command(BaseCommand):
                     FROM pg_roles WHERE rolname = current_user
                 """)
                 if cursor.fetchone() != (cfg["NAME"], cfg["USER"], cfg["USER"], "public",
-                                         "127.0.0.1", 5454, False):
+                                         "127.0.0.1", int(cfg["PORT"]), False):
                     raise CommandError("Unexpected PostgreSQL identity or privileges.")
                 cursor.execute("LOCK TABLE public.accounts_superadmin IN SHARE ROW EXCLUSIVE MODE")
             if not User.objects.select_for_update().filter(pk=uid, is_active=True).exists():

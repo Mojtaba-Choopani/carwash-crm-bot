@@ -49,9 +49,23 @@ psql -h 127.0.0.1 -p 5454 -U appcarwash_app -d appcarwash_dev -c "SELECT current
 powershell.exe -NoProfile -File "$env:LOCALAPPDATA\AppCarwash\Start-Preview.ps1"
 ```
 
+## پیش‌نمایش ایزولهٔ پذیرش
+
+پایگاه `appcarwash_acceptance` و نقش‌های آن فقط برای پذیرش محلی هستند. دستور `Provision` را یک‌بار در ترمینال محلی اجرا کنید و رمز مدیر PostgreSQL را در اعلان مخفی وارد کنید. رمزهای نقش‌ها و کلیدهای پذیرش در DPAPI حساب ویندوز ذخیره می‌شوند. پس از هر تغییر طرحواره، `Migrate` را دوباره اجرا کنید.
+
+```powershell
+powershell.exe -NoProfile -File .\scripts\acceptance\preview.ps1 -Action Provision
+powershell.exe -NoProfile -File .\scripts\acceptance\preview.ps1 -Action Migrate
+powershell.exe -NoProfile -File .\scripts\acceptance\preview.ps1 -Action Seed
+powershell.exe -NoProfile -File .\scripts\acceptance\preview.ps1 -Action Serve
+node .\scripts\acceptance\browser.cjs survey
+```
+
+آدرس پذیرش `http://127.0.0.1:8001/` است. اجرای مجدد `Seed` دادهٔ پایهٔ نظرسنجی را حفظ می‌کند. برای مرورگر از Playwright موجود استفاده کنید. اگر Node آن را پیدا نمی‌کند، `APPCARWASH_PLAYWRIGHT` را به مسیر بستهٔ موجود و در صورت نیاز `APPCARWASH_CHROMIUM` را به مسیر فایل اجرایی Chromium تنظیم کنید. آزمون کامل بک‌اند را روی پایگاه پذیرش اجرا نکنید.
+
 ## پذیرش دستی
 
-در [پیش‌نمایش محلی](http://127.0.0.1:8000/) با حساب‌های آزمایشی تعیین‌شده، چک‌لیست بخش را طبق `AGENTS.md` اجرا کن. فقط اگر UI-032 مستقیماً تحت تأثیر تغییر است، نمایش فارسی و RTL، خوانایی شماره، مخفی بودن منو پیش از ورود، یکسان‌سازی ارقام فارسی و انگلیسی و رد شمارهٔ کوتاه یا با پیش‌شمارهٔ 08 را بررسی کن. کد محلی پیامک واقعی ارسال نمی‌کند و مالکیت موبایل را اثبات نمی‌کند.
+در [پیش‌نمایش ایزولهٔ پذیرش](http://127.0.0.1:8001/) با حساب‌های آزمایشی تعیین‌شده، چک‌لیست بخش را طبق `AGENTS.md` اجرا کن. فقط اگر UI-032 مستقیماً تحت تأثیر تغییر است، نمایش فارسی و RTL، خوانایی شماره، مخفی بودن منو پیش از ورود، یکسان‌سازی ارقام فارسی و انگلیسی و رد شمارهٔ کوتاه یا با پیش‌شمارهٔ 08 را بررسی کن. کد محلی پیامک واقعی ارسال نمی‌کند و مالکیت موبایل را اثبات نمی‌کند.
 
 نتیجه را با شناسهٔ نسخه و PASS یا FAIL اعلام کن. در صورت خطا، گام، انتظار و نتیجهٔ واقعی را بنویس. پذیرش دستی و مجوز انتشار طبق `AGENTS.md` مستقل‌اند.
 
