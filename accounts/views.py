@@ -25,8 +25,8 @@ from django.views.decorators.http import require_http_methods, require_POST, req
 
 from .forms import CarWashEditForm, CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
 from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
-from .forms import CustomerRegistrationForm, WashAdminApplicationForm
-from .models import CustomerMembership, CustomerRequest, Visit
+from .forms import CustomerRegistrationForm, SurveyForm, WashAdminApplicationForm
+from .models import CustomerMembership, CustomerRequest, Survey, Visit
 from .models import CarWashStatus, WashAdmin, WashAdminRequest
 
 
@@ -80,7 +80,8 @@ def safe_destination(value):
     welcome_url = reverse("welcome")
     allowed = (welcome_url, welcome_url + "#start", reverse("marketer_application"),
                reverse("marketer_requests"), reverse("marketer_dashboard"), reverse("wash_enrollment_requests"),
-               reverse("marketer_washes"), reverse("owner_washes"), reverse("admin_dashboard"))
+               reverse("marketer_washes"), reverse("owner_washes"), reverse("admin_dashboard"),
+               reverse("customer_survey_inbox"))
     if value in allowed:
         return value
     if not isinstance(value, str):
@@ -101,7 +102,8 @@ def safe_destination(value):
         return value
     elif match.url_name in ("wash_enrollment_review", "marketer_wash_edit", "owner_wash_dashboard",
                             "admin_invitation", "admin_requests", "admin_review", "admin_list", "admin_home",
-                            "wash_status", "wash_qr", "wash_qr_svg", "customer_requests", "customer_review", "visit_review"):
+                            "wash_status", "wash_qr", "wash_qr_svg", "customer_requests", "customer_review",
+                            "visit_review", "customer_survey"):
         if all(0 < key < 2**63 for key in match.kwargs.values()) and value == reverse(match.url_name, kwargs=match.kwargs):
             return value
     return welcome_url
@@ -137,6 +139,9 @@ def welcome(request):
         "marketer": active_marketer(request.user),
         "wash_owner": owned_washes(request.user).exists(),
         "wash_admin": request.user.is_authenticated and admin_memberships(request.user).exists(),
+        "has_customer_surveys": (
+            request.user.is_authenticated and Visit.survey_eligible_for(request.user.pk).exists()
+        ),
     })
 
 
@@ -156,6 +161,7 @@ def owner_wash_dashboard(request, pk=None):
             "customer_count": CustomerMembership.objects.filter(wash_id=pk).count(),
             "registrations": customer_inbox(pk, request.user, "Registration"),
             "visits": customer_inbox(pk, request.user, "Visit"),
+            "survey_summary": Survey.summary_for(pk),
             "preview_scan": qr_target(wash) if settings.LOCAL_OTP_PREVIEW else None,
             **wash_status_context(pk),
         })
@@ -263,6 +269,10 @@ def request_page(request, scan_id, customer, scan, now, form=None, action=None):
     rows = CustomerRequest.objects.filter(customer=customer)
     last = rows.filter(scan_id=scan_id).order_by("-pk").first()
     context = {"wash": wash, "last": last}
+    if last and last.status == CustomerRequest.Status.APPROVED:
+        context["survey_visit_id"] = Visit.survey_eligible_for(customer.pk).filter(
+            request=last,
+        ).values_list("pk", flat=True).first()
     if not wash:
         if last and scan and scan["id"] == str(scan_id) and request.method != "POST":
             context.update(wash=last.wash, closed=True)
@@ -340,6 +350,44 @@ def customer_requests(request, pk):
     return render(request, "accounts/customer_requests.html", {
         "wash": wash, "registrations": customer_inbox(pk, request.user, "Registration"),
     })
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def customer_survey_inbox(request):
+    visits = Visit.survey_eligible_for(request.user.pk).select_related(
+        "membership__wash",
+    ).order_by("-approved_at", "-pk")
+    return render(request, "accounts/customer_survey_inbox.html", {"survey_visits": visits})
+
+
+@never_cache
+@require_http_methods(["GET", "HEAD", "POST"])
+@login_required(login_url="login")
+@sensitive_post_parameters("comment")
+def customer_survey(request, visit_id):
+    if not 0 < visit_id < 2**63:
+        raise Http404
+    visit = get_object_or_404(
+        Visit.survey_eligible_for(request.user.pk).select_related("membership__wash"), pk=visit_id,
+    )
+    response = Survey.objects.filter(visit=visit).only("rating").first()
+    form = SurveyForm(auto_id="f-20-%s")
+    if request.method == "POST":
+        if response:
+            return redirect("customer_survey", visit_id=visit_id)
+        if request.FILES or any(len(request.POST.getlist(key)) > 1 for key in ("rating", "comment")):
+            return HttpResponseBadRequest("اطلاعات نظرسنجی معتبر نیست.")
+        form = SurveyForm(request.POST, auto_id="f-20-%s")
+        if form.is_valid():
+            # The primary key resolves concurrent inserts while preserving the first response.
+            Survey.objects.get_or_create(visit=visit, defaults=form.cleaned_data)
+            return redirect("customer_survey", visit_id=visit_id)
+    return render(request, "accounts/survey.html", {
+        "wash": visit.membership.wash, "recorded_rating": response.rating if response else None,
+        "form": form,
+    }, status=400 if form.is_bound else 200)
 
 
 def registration_manager(user, pk, lock=False):
@@ -592,6 +640,7 @@ def admin_dashboard(request, pk=None):
     return render(request, "accounts/wash_admin_dashboard.html", {
         "name": membership["wash__name"], "multiple": choices.exclude(wash_id=pk).exists(),
         "requests": customer_inbox(pk, request.user),
+        "survey_summary": Survey.summary_for(pk),
     })
 
 

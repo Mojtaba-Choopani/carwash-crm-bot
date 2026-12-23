@@ -1,0 +1,21 @@
+{% extends "accounts/base.html" %}
+{% load tz %}
+{% block title %}پیام‌ها و درخواست‌ها{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مشتری" customer=True current="messages" %}{% endblock %}
+{% block content %}
+<div class="lead">
+  <a class="icon" href="{% url 'welcome' %}" aria-label="بازگشت">{% include "accounts/components/icon.html" with name="back" %}</a>
+  <small>مشتری</small>
+</div>
+<h2>پیام‌ها و درخواست‌ها</h2><p class="muted">مشتری</p>
+{% for visit in survey_visits %}
+  {% url "customer_survey" visit.pk as destination %}
+  {% with arrived=visit.approved_at|timezone:"Asia/Tehran"|date:"Y/m/d H:i" %}
+    {% with description=visit.membership.wash.name|add:" · "|add:arrived %}
+      {% include "accounts/components/card.html" with icon="car" label="نظرسنجی پس از مراجعه" description=description href=destination only %}
+    {% endwith %}
+  {% endwith %}
+{% empty %}
+  {% include "accounts/components/message.html" with text="پیامی ندارید." %}
+{% endfor %}
+{% endblock %}

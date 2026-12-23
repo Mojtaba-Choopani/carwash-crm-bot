@@ -1,5 +1,7 @@
 {% url "welcome" as home_url %}
-{% if marketing %}
+{% if customer %}
+  {% url "customer_survey_inbox" as messages_url %}
+{% elif marketing %}
   {% url "marketer_dashboard" as home_url %}
   {% url "wash_enrollment_requests" as messages_url %}
 {% elif admin %}

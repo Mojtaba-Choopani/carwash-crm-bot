@@ -334,6 +334,36 @@ class Visit(models.Model):
         last = cls.objects.filter(membership=membership).order_by("-approved_at", "-pk").first()
         return (last.approved_at if last else membership.joined_at) + timedelta(hours=24)
 
+    @classmethod
+    def survey_eligible_for(cls, customer_id):
+        return cls.objects.filter(
+            membership__customer_id=customer_id,
+            request__customer_id=customer_id,
+            request__wash_id=models.F("membership__wash_id"),
+            request__status=CustomerRequest.Status.APPROVED,
+        )
+
+
+class Survey(models.Model):
+    visit = models.OneToOneField(Visit, primary_key=True, on_delete=models.PROTECT)
+    rating = models.PositiveSmallIntegerField()
+    comment = models.CharField(max_length=2000, blank=True)
+    submitted_at = models.DateTimeField(default=timezone.now, editable=False)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(rating__gte=1, rating__lte=5), name="survey_rating_1_to_5",
+            ),
+        ]
+
+    @classmethod
+    def summary_for(cls, wash_id):
+        return cls.objects.filter(visit__membership__wash_id=wash_id).aggregate(
+            average=models.Avg("rating"),
+            participants=models.Count("visit__membership__customer_id", distinct=True),
+        )
+
 
 class MobileOTP(models.Model):
     mobile = models.CharField(max_length=11, primary_key=True)

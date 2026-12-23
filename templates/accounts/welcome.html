@@ -22,6 +22,10 @@
       {% url "marketer_requests" as destination %}
 {% include "accounts/components/card.html" with layout="entry" icon="mail" label="درخواست‌های بازاریابی" description="" tone="0" href=destination only %}
     {% endif %}
+    {% if has_customer_surveys %}
+      {% url "customer_survey_inbox" as destination %}
+      {% include "accounts/components/card.html" with icon="mail" label="پیام‌های من" description="نظرسنجی پس از مراجعه" tone=1 href=destination only %}
+    {% endif %}
     <h3 class="section" id="start">شروع همکاری</h3>
     {% if marketer %}
       <p class="success" role="status">دسترسی بازاریابی شما فعال است.</p>

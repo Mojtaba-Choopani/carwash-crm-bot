@@ -52,8 +52,8 @@
             <section class="panel" aria-labelledby="survey-heading">
         <h2 id="survey-heading">خلاصهٔ نظرسنجی</h2>
         <dl>
-          <div><dt>میانگین امتیاز</dt><dd>هنوز در دسترس نیست</dd></div>
-          <div><dt>تعداد شرکت‌کنندگان</dt><dd>هنوز در دسترس نیست</dd></div>
+          <div><dt>میانگین امتیاز</dt><dd>{% if survey_summary.average != None %}{{ survey_summary.average|floatformat:"-2" }} از ۵{% else %}هنوز امتیازی ثبت نشده{% endif %}</dd></div>
+          <div><dt>تعداد شرکت‌کنندگان</dt><dd>{{ survey_summary.participants }}</dd></div>
         </dl>
       </section>
 <div class="extra"><a href="{% url "welcome" %}">صفحهٔ خوشامدگویی</a></div>

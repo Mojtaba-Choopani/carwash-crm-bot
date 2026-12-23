@@ -28,6 +28,24 @@ class WashAdminApplicationForm(CustomerRegistrationForm):
     pass
 
 
+class SurveyForm(forms.Form):
+    rating = forms.TypedChoiceField(
+        choices=list(zip("12345", "۱۲۳۴۵")), coerce=int,
+        error_messages={
+            "required": "لطفاً یک امتیاز از ۱ تا ۵ انتخاب کنید.",
+            "invalid_choice": "لطفاً یک امتیاز از ۱ تا ۵ انتخاب کنید.",
+        },
+    )
+    comment = forms.CharField(
+        required=False, max_length=2000,
+        widget=forms.Textarea(attrs={
+            "rows": 5,
+            "placeholder": "نظر، پیشنهاد یا انتقاد خودتون رو اینجا بنویسید...",
+        }),
+        error_messages={"max_length": "نظر شما حداکثر می‌تواند ۲۰۰۰ نویسه باشد."},
+    )
+
+
 class LoginForm(forms.Form):
     mobile = forms.CharField(
         label="شماره همراه",

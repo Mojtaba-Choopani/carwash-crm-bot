@@ -25,7 +25,7 @@ from .forms import CarWashEditForm, CarWashEnrollmentForm, CodeForm, LoginForm, 
 from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 from .views import invitation_signer, marketer_dashboard, safe_destination
 from .models import CarWashStatus, WashAdmin, WashAdminRequest
-from .models import CustomerMembership, CustomerRequest, Visit
+from .models import CustomerMembership, CustomerRequest, Survey, Visit
 from .views import ADMIN_SALT, QR_SALT, qr_target
 
 
@@ -1126,7 +1126,8 @@ class WashOwnerDashboardTests(TestCase):
             "مدیریت مشتریان", "کد QR کارواش", "در انتظار تأیید", "مدیران کارواش", "دعوت مدیر", "پیام‌ها",
         ):
             self.assertContains(response, label)
-        self.assertContains(response, "هنوز در دسترس نیست", count=3)
+        self.assertContains(response, "هنوز امتیازی ثبت نشده")
+        self.assertContains(response, "تعداد شرکت‌کنندگان</dt><dd>0</dd>")
         html = response.content.decode().split("<main", 1)[1]
         self.assertContains(response, 'class="tile"', count=6)
         self.assertContains(response, 'class="art"')
@@ -1927,7 +1928,123 @@ class RegistrationTests(RegistrationFixtures, TestCase):
 @override_settings(LOCAL_OTP_PREVIEW=True, APPCARWASH_INVITATION_SIGNING_KEY="isolated-test-key",
                    APPCARWASH_QR_BASE_URL="https://wash.example",
                    PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"})
+class SurveyTests(RegistrationFixtures, TestCase):
+    def test_registration_and_repeat_approval_unlock_their_own_surveys(self):
+        registration = self.register()
+        scan = reverse("qr_destination", args=[registration.scan_id])
+        self.assertNotContains(self.person_client.get(scan), "نظرسنجی پس از مراجعه")
+        self.owner_client.post(self.detail(registration), {"decision": "approve"})
+        first = Visit.objects.get(request=registration)
+        first_url = reverse("customer_survey", args=[first.pk])
+        self.assertContains(self.person_client.get(scan), first_url)
+
+        with patch("accounts.views.timezone.now", return_value=first.approved_at + timedelta(hours=25)):
+            self.assertContains(self.person_client.get(scan), first_url)
+            repeat_scan = self.scan(self.person_client, self.wash)
+            self.assertRedirects(self.person_client.post(repeat_scan, {"action": "visit"}), repeat_scan)
+            repeat = CustomerRequest.objects.get(kind="Visit")
+            review = reverse("visit_review", args=[self.wash.pk, repeat.pk])
+            self.owner_client.post(review, {"decision": "approve"})
+            repeat_url = reverse("customer_survey", args=[Visit.objects.get(request=repeat).pk])
+            self.assertContains(self.person_client.get(repeat_scan), repeat_url)
+            inbox = self.person_client.get(reverse("customer_survey_inbox"))
+            self.assertContains(inbox, first_url)
+            self.assertContains(inbox, repeat_url)
+
+    def test_validation_csrf_and_immutable_receipt(self):
+        visit = Visit.objects.get(membership=self.joined(self.person, self.wash))
+        url = reverse("customer_survey", args=[visit.pk])
+        client = self.signed(self.person, strict=True)
+        page = client.get(url)
+        self.assertIn("no-store", page.headers["Cache-Control"])
+        self.assertEqual(client.post(url, {"rating": "1"}).status_code, 403)
+        csrf = {"csrfmiddlewaretoken": client.cookies["csrftoken"].value}
+        for data in ({}, {"rating": "0"}, {"rating": "6"}, {"rating": "2.0"},
+                     {"rating": ["2", "3"]}, {"rating": "2", "comment": "ا" * 2001}):
+            with self.subTest(data=data.keys()):
+                self.assertEqual(client.post(url, csrf | data).status_code, 400)
+        self.assertFalse(Survey.objects.exists())
+        self.assertContains(client.post(url, csrf | {"rating": "5", "comment": "<script>"},
+                                       follow=True), "امتیاز ثبت‌شده: ۵ از ۵")
+        self.assertRedirects(client.post(url, csrf | {"rating": "1"}), url)
+        self.assertEqual(Survey.objects.values_list("rating", "comment").get(), (5, "<script>"))
+        self.assertNotContains(client.get(url), "<script>")
+
+    def test_visit_ownership_and_unapproved_requests(self):
+        membership = self.joined(self.person, self.wash)
+        visit = Visit.objects.get(membership=membership)
+        url = reverse("customer_survey", args=[visit.pk])
+        self.assertRedirects(Client().get(url), f"/?next={url}", fetch_redirect_response=False)
+        self.assertEqual(safe_destination(url), url)
+        self.assertEqual(self.owner_client.get(url).status_code, 404)
+        self.assertEqual(self.owner_client.post(url, {"rating": "3"}).status_code, 404)
+        self.assertNotContains(self.owner_client.get(reverse("customer_survey_inbox")), url)
+
+        scan = self.scan(self.person_client, self.wash)
+        self.person_client.post(scan, {"action": "visit"})
+        item = CustomerRequest.objects.get(status="Pending")
+        # A visit linked to an unapproved request must never authorize a survey.
+        bad_visit = Visit.objects.create(membership=membership, request=item, approved_at=timezone.now())
+        bad_url = reverse("customer_survey", args=[bad_visit.pk])
+        self.assertEqual(self.person_client.post(bad_url, {"rating": "3"}).status_code, 404)
+        review = reverse("visit_review", args=[self.wash.pk, item.pk])
+        self.owner_client.post(review, {"decision": "reject"})
+        self.assertEqual(self.person_client.get(bad_url).status_code, 404)
+        self.assertFalse(Survey.objects.exists())
+
+    def test_managers_see_only_their_wash_aggregates(self):
+        admin = self.approve()
+        first = Visit.objects.get(membership=self.joined(self.person, self.wash))
+        second = Visit.objects.get(membership=self.joined(self.other, self.wash))
+        scan = self.scan(self.person_client, self.wash)
+        self.person_client.post(scan, {"action": "visit"})
+        request = CustomerRequest.objects.get(kind="Visit")
+        self.owner_client.post(reverse("visit_review", args=[self.wash.pk, request.pk]), {"decision": "approve"})
+        repeat = Visit.objects.get(request=request)
+        for visit, client, rating in ((first, self.person_client, "4"), (repeat, self.person_client, "5"),
+                                      (second, self.signed(self.other), "3")):
+            url = reverse("customer_survey", args=[visit.pk])
+            payload = {"rating": rating, "comment": "Private survey comment"} if visit == first else {"rating": rating}
+            self.assertRedirects(client.post(url, payload), url)
+        self.assertEqual(Survey.objects.get(visit=second).comment, "")
+        owner_url = reverse("owner_wash_dashboard", args=[self.wash.pk])
+        admin_url = reverse("admin_home", args=[self.wash.pk])
+        for response in (self.owner_client.get(owner_url), self.person_client.get(admin_url)):
+            self.assertEqual(response.context["survey_summary"], {"average": 4.0, "participants": 2})
+            self.assertNotContains(response, "Private survey comment")
+        second_url = reverse("owner_wash_dashboard", args=[self.second.pk])
+        self.assertEqual(self.owner_client.get(second_url).status_code, 404)
+        second_owner = self.signed(self.other)
+        self.assertEqual(second_owner.get(second_url).context["survey_summary"],
+                         {"average": None, "participants": 0})
+        other_visit = Visit.objects.get(membership=self.joined(self.person, self.second))
+        other_url = reverse("customer_survey", args=[other_visit.pk])
+        self.assertRedirects(self.person_client.post(other_url, {"rating": "1"}), other_url)
+        self.assertEqual(second_owner.get(second_url).context["survey_summary"],
+                         {"average": 1.0, "participants": 1})
+        self.assertEqual(self.owner_client.get(owner_url).context["survey_summary"],
+                         {"average": 4.0, "participants": 2})
+        WashAdmin.objects.filter(pk=admin.pk).update(is_active=False)
+        self.assertEqual(self.person_client.get(admin_url).status_code, 404)
+
+    def test_database_enforces_rating_range(self):
+        visit = Visit.objects.get(membership=self.joined(self.person, self.wash))
+        for invalid in (0, 6):
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                Survey.objects.create(visit=visit, rating=invalid)
+
+
+@override_settings(LOCAL_OTP_PREVIEW=True, APPCARWASH_INVITATION_SIGNING_KEY="isolated-test-key",
+                   APPCARWASH_QR_BASE_URL="https://wash.example",
+                   PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"})
 class RegistrationRaceTests(RegistrationFixtures, TransactionTestCase):
+    def test_concurrent_surveys_preserve_one_response(self):
+        visit = Visit.objects.get(membership=self.joined(self.person, self.wash))
+        path = reverse("customer_survey", args=[visit.pk])
+        self.race([(self.person_client, path, {"rating": "4", "comment": "four"}),
+                   (self.signed(self.person), path, {"rating": "5", "comment": "five"})],
+                  expected=(302, 302))
+        self.assertIn(Survey.objects.values_list("rating", "comment").get(), [(4, "four"), (5, "five")])
     def test_mixed_requests(self):
         self.joined(self.person, self.wash)
         other = self.signed(self.person)
@@ -1948,7 +2065,7 @@ class RegistrationRaceTests(RegistrationFixtures, TransactionTestCase):
         self.assertEqual(Visit.objects.filter(request=row).count(), 1)
         self.assertEqual(CustomerMembership.objects.count(), 1)
 
-    def race(self, posts):
+    def race(self, posts, expected=(302, 409)):
         barrier = Barrier(2, timeout=10)
 
         def worker(client, path, data):
@@ -1960,7 +2077,7 @@ class RegistrationRaceTests(RegistrationFixtures, TransactionTestCase):
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = [pool.submit(worker, *post) for post in posts]
-            self.assertEqual(sorted(r.result(timeout=25) for r in results), [302, 409])
+            self.assertEqual(tuple(sorted(r.result(timeout=25) for r in results)), expected)
 
     def test_simultaneous_washes(self):
         other = self.signed(self.person)

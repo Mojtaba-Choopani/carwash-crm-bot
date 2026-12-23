@@ -15,6 +15,10 @@
     <h3>{% if member or last.kind == "Visit" %}ثبت مراجعه{% else %}فرم ثبت‌نام مشتری{% endif %}</h3><div class="divider"></div>
     {% if last.effective_status == 'Approved' %}
       <p class="success" role="status">{% if last.kind == "Visit" %}مراجعه تأیید شد.{% else %}عضویت و اولین مراجعه تأیید شد.{% endif %}</p>
+      {% if survey_visit_id %}
+        {% url "customer_survey" survey_visit_id as destination %}
+        {% include "accounts/components/card.html" with icon="car" label="نظرسنجی پس از مراجعه" description=wash.name href=destination only %}
+      {% endif %}
     {% elif last.effective_status == 'Rejected' %}
       <p role="status" class="error">درخواست رد شد.</p>
     {% elif last.effective_status == 'Expired' %}

@@ -1,0 +1,51 @@
+{% extends "accounts/base.html" %}
+{% block title %}نظرسنجی پس از مراجعه{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مشتری" customer=True %}{% endblock %}
+{% block content %}
+<div class="lead">
+  <a class="icon" href="{% url 'customer_survey_inbox' %}" aria-label="بازگشت">{% include "accounts/components/icon.html" with name="back" %}</a>
+  <small>مشتری</small>
+</div>
+<div class="hero"><div hidden></div><h2>نظرسنجی مشتریان</h2><p>{{ wash.name }} · از اینکه ما رو انتخاب کردین، سپاسگزاریم.</p></div>
+<div class="panel">
+  {% if recorded_rating %}
+    {% include "accounts/components/message.html" with kind="success" text="ممنون که نظرتون رو با ما به اشتراک گذاشتین" %}
+    <p>امتیاز ثبت‌شده: {% for value, label in form.fields.rating.choices %}{% if value == recorded_rating|stringformat:"s" %}{{ label }}{% endif %}{% endfor %} از ۵</p>
+  {% else %}
+    <h3 id="rating-heading">چه امتیازی به خدمت‌رسانی کارواش میدین؟</h3>
+    <div class="rating" role="group" aria-labelledby="rating-heading">
+      {% for value, label in form.fields.rating.choices %}
+        <button type="button" value="{{ value }}"{% if form.rating.value == value %} class="active"{% endif %} aria-pressed="{% if form.rating.value == value %}true{% else %}false{% endif %}"><span aria-hidden="true">★</span>{{ label }}</button>
+      {% endfor %}
+    </div>
+    <div class="row muted" dir="ltr"><span>خیلی ضعیف</span><span>عالی</span></div>
+    <div class="divider"></div>
+    <form method="post" id="survey-form" novalidate>
+      {% csrf_token %}
+      <input type="hidden" name="rating" value="{{ form.rating.value|default_if_none:'' }}">
+      <div class="field">
+        <label class="formlabel" for="{{ form.comment.id_for_label }}">لطفاً نظر خودتون رو در خصوص مراجعه به ما بگید. (اختیاری)</label>
+        {{ form.comment }}
+      </div>
+      <div class="form-error" aria-live="polite">
+        {% for error in form.rating.errors %}{% include "accounts/components/message.html" with kind="error" text=error %}{% endfor %}
+        {% for error in form.comment.errors %}{% include "accounts/components/message.html" with kind="error" text=error %}{% endfor %}
+      </div>
+      <button class="btn full" type="submit">ارسال فرم</button>
+    </form>
+    <script>
+      const options = document.querySelectorAll('.rating button');
+      const rating = document.querySelector('#survey-form input[name=rating]');
+      for (const option of options) {
+        option.addEventListener('click', () => {
+          rating.value = option.value;
+          for (const item of options) {
+            item.classList.toggle('active', item === option);
+            item.setAttribute('aria-pressed', String(item === option));
+          }
+        });
+      }
+    </script>
+  {% endif %}
+</div>
+{% endblock %}
