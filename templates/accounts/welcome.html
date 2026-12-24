@@ -1,7 +1,7 @@
 {% extends "accounts/base.html" %}
 {% load static tz %}
 {% block title %}به اپ‌کار خوش آمدید{% endblock %}
-{% block shell %}{% include "accounts/components/navigation.html" with role="کاربر جدید" current="home" %}{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role=admin|yesno:"مدیر سامانه,کاربر جدید" current="home" %}{% endblock %}
 {% block content %}
 <div class="banner">
   {% include "accounts/components/illustration.html" %}

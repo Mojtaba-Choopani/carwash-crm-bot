@@ -1714,6 +1714,61 @@ class RegistrationFixtures(AdminFixtures):
 @override_settings(LOCAL_OTP_PREVIEW=True, APPCARWASH_INVITATION_SIGNING_KEY="isolated-test-key",
                    APPCARWASH_QR_BASE_URL="https://wash.example",
                    PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"})
+class NavigationTests(RegistrationFixtures, TestCase):
+    def assert_menu(self, response, urls, active):
+        self.assertEqual(response.status_code, 200)
+        markup = response.content.decode().split("<nav ", 1)[1].split("</nav>", 1)[0]
+        nav = ElementTree.fromstring("<nav " + markup + "</nav>")
+        self.assertEqual([link.get("href") for link in nav.findall("a")], urls)
+        self.assertEqual([link.get("href") for link in nav.findall("a")
+                          if "current" in link.get("class").split()], [active] if active else [])
+
+    def test_owner_links_and_review_stay_in_selected_wash(self):
+        item = self.register()
+        urls = [reverse(name, args=[self.wash.pk]) for name in (
+            "owner_wash_dashboard", "wash_customer_groups", "wash_qr", "admin_requests",
+        )] + [reverse("welcome") + "#account"]
+        for url in urls[:-1]:
+            self.assert_menu(self.owner_client.get(url), urls, url)
+        self.assert_menu(self.owner_client.get(self.detail(item)), urls, urls[3])
+        self.assertEqual(self.person_client.get(urls[1]).status_code, 404)
+
+    def test_admin_home_and_review_do_not_expose_owner_actions(self):
+        self.approve()
+        home = reverse("admin_home", args=[self.wash.pk])
+        urls = [home, reverse("welcome") + "#account"]
+        self.assert_menu(self.person_client.get(home), urls, home)
+        item = self.register(self.signed(self.other), self.other)
+        self.assert_menu(self.person_client.get(self.detail(item)), urls, home)
+        self.assertEqual(self.person_client.get(reverse("admin_home", args=[self.second.pk])).status_code, 404)
+
+    def test_system_and_marketer_menus_are_separate(self):
+        SuperAdmin.objects.create(user=self.other)
+        client = self.signed(self.other)
+        home = reverse("welcome")
+        account = home + "#account"
+        self.assert_menu(client.get(home), [home, reverse("marketer_requests"), account], home)
+        panel = reverse("marketer_dashboard")
+        self.assert_menu(client.get(panel), [
+            panel, reverse("marketer_washes"), reverse("wash_enrollment_requests"), account,
+        ], panel)
+
+    def test_scan_respects_customer_panel_access(self):
+        page = self.scan(self.person_client, self.wash)
+        home = reverse("welcome")
+        self.assert_menu(self.person_client.get(page), [home, home + "#account"], None)
+        self.joined(self.person, self.wash)
+        urls = [reverse(name) for name in (
+            "customer_dashboard", "customer_washes", "customer_survey_inbox", "customer_account",
+        )]
+        self.assert_menu(self.person_client.get(page), urls, None)
+        for url in urls:
+            self.assert_menu(self.person_client.get(url), urls, url)
+
+
+@override_settings(LOCAL_OTP_PREVIEW=True, APPCARWASH_INVITATION_SIGNING_KEY="isolated-test-key",
+                   APPCARWASH_QR_BASE_URL="https://wash.example",
+                   PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"})
 class RegistrationTests(RegistrationFixtures, TestCase):
     def test_promo_preference_is_independent_per_membership(self):
         first = self.joined(self.person, self.wash)

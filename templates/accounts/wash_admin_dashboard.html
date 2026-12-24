@@ -1,7 +1,7 @@
 {% extends "accounts/base.html" %}
 {% load static tz %}
 {% block title %}درخواست‌های مشتریان{% endblock %}
-{% block shell %}{% include "accounts/components/navigation.html" with role="ادمین کارواش" current="home" manager=True %}{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="ادمین کارواش" current="home" manager=True wash_key=selected_wash_id %}{% endblock %}
 {% block content %}
 {% if multiple %}<div class="extra"><a href="{% url 'admin_dashboard' %}">انتخاب کارواش دیگر</a></div>{% endif %}
 <h2>درخواست‌های مشتریان</h2><p class="muted">{{ name }}</p>

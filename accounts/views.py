@@ -412,7 +412,7 @@ def request_page(request, scan_id, customer, scan, now, form=None, action=None):
     wash = scanned_wash(scan, scan_id, now)
     rows = CustomerRequest.objects.filter(customer=customer)
     last = rows.filter(scan_id=scan_id).order_by("-pk").first()
-    context = {"wash": wash, "last": last}
+    context = {"wash": wash, "last": last, "has_customer_panel": has_customer_panel(customer)}
     if last and last.status == CustomerRequest.Status.APPROVED:
         context["survey_visit_id"] = Visit.survey_eligible_for(customer.pk).filter(
             request=last,
@@ -626,12 +626,13 @@ def customer_review(request, pk, request_id):
     if not all(0 < key < 2**63 for key in (pk, request_id)):
         raise Http404
     home = registration_manager(request.user, pk)
+    review_tab = "home" if home == "admin_home" else "messages"
     kind = "Visit" if request.resolver_match.url_name == "visit_review" else "Registration"
     rows = CustomerRequest.objects.filter(wash_id=pk, kind=kind).exclude(customer=request.user)
     item = get_object_or_404(rows, pk=request_id)
     if request.method != "POST":
         return render(request, "accounts/customer_request_review.html", {
-            "item": item, "home": home, "state": item.effective_status,
+            "item": item, "home": home, "review_tab": review_tab, "state": item.effective_status,
         })
     decision = posted_choice(request, "decision", ("approve", "reject"))
     if not decision:
@@ -649,7 +650,7 @@ def customer_review(request, pk, request_id):
         if item.status != "Pending" or now >= item.deadline:
             CustomerRequest.expire_for(item.customer_id, now)
             return render(request, "accounts/customer_request_review.html", {
-                "item": item, "home": home, "state": item.effective_status,
+                "item": item, "home": home, "review_tab": review_tab, "state": item.effective_status,
             }, status=409)
         if decision == "approve" and not users[item.customer_id].is_active:
             return HttpResponse("حساب مشتری غیرفعال است.", status=409)
@@ -865,7 +866,8 @@ def admin_dashboard(request, pk=None):
         raise Http404
     membership = get_object_or_404(choices, wash_id=pk)
     return render(request, "accounts/wash_admin_dashboard.html", {
-        "name": membership["wash__name"], "multiple": choices.exclude(wash_id=pk).exists(),
+        "name": membership["wash__name"], "selected_wash_id": pk,
+        "multiple": choices.exclude(wash_id=pk).exists(),
         "requests": customer_inbox(pk, request.user),
         "survey_summary": Survey.summary_for(pk),
     })

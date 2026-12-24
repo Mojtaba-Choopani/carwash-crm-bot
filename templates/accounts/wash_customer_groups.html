@@ -1,7 +1,7 @@
 {% extends "accounts/base.html" %}
 {% load customer_display %}
 {% block title %}مدیریت مشتریان{% endblock %}
-{% block shell %}{% include "accounts/components/navigation.html" with role="مدیر اصلی کارواش" owner=True %}{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مدیر اصلی کارواش" owner=True current="customers" %}{% endblock %}
 {% block content %}
 <div class="lead">
   <a class="icon" href="{% url 'owner_wash_dashboard' wash.id %}" aria-label="بازگشت به داشبورد">{% include "accounts/components/icon.html" with name="back" %}</a>

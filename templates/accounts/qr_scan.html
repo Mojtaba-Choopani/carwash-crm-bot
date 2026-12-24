@@ -1,7 +1,7 @@
 {% extends "accounts/base.html" %}
 {% load static tz %}
 {% block title %}اسکن کد QR کارواش{% endblock %}
-{% block shell %}{% include "accounts/components/navigation.html" with role="مشتری" current="" %}{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مشتری" current="" customer=has_customer_panel %}{% endblock %}
 {% block content %}
 <div class="lead"><a class="icon" href="{% url 'welcome' %}" aria-label="بازگشت">{% include "accounts/components/icon.html" with name="back" %}</a><small>مشتری</small></div>
 {% if not member and last.kind != "Visit" %}<div class="hero"><div hidden></div>

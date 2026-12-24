@@ -1,7 +1,7 @@
 {% extends "accounts/base.html" %}
 {% load static tz %}
 {% block title %}درخواست {% if item.kind == "Visit" %}ثبت مراجعه{% else %}ثبت‌نام{% endif %} مشتری{% endblock %}
-{% block shell %}{% include "accounts/components/navigation.html" with role="مدیریت کارواش" current="messages" home_route=home wash_key=item.wash_id %}{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مدیریت کارواش" current=review_tab home_route=home wash_key=item.wash_id %}{% endblock %}
 {% block content %}
 <div class="lead"><a class="icon" href="{% url home item.wash_id %}" aria-label="بازگشت به داشبورد">{% include "accounts/components/icon.html" with name="back" %}</a><small>{% if home == "admin_home" %}ادمین کارواش{% else %}مدیر اصلی کارواش{% endif %}</small></div>
 <section class="panel registration">
