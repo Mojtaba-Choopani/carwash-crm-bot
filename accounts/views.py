@@ -1,6 +1,8 @@
 from contextlib import nullcontext
 from datetime import datetime, timedelta
+from hashlib import sha256
 from math import ceil
+from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
@@ -13,9 +15,9 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import redirect_to_login
 from django.core import signing
 from django.core.exceptions import PermissionDenied
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import Count, F, Max, OuterRef, Q, Subquery
-from django.http import Http404, HttpResponseBadRequest, HttpResponse
+from django.http import FileResponse, Http404, HttpResponseBadRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import Resolver404, resolve, reverse
 from django.utils import timezone
@@ -25,9 +27,11 @@ from django.views.decorators.http import require_http_methods, require_POST, req
 
 from .forms import CarWashEditForm, CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
 from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
-from .forms import CustomerProfileForm, CustomerRegistrationForm, SurveyForm, WashAdminApplicationForm
-from .models import CustomerGroups, CustomerMembership, CustomerRequest, Survey, Visit
+from .forms import CustomerProfileForm, CustomerRegistrationForm, GroupMessageForm, SurveyForm, WashAdminApplicationForm
+from .models import CustomerGroups, CustomerMembership, CustomerRequest, GroupMessage, GroupMessageRecipient, Survey, Visit
 from .models import CarWashStatus, WashAdmin, WashAdminRequest
+from .models import WebPushDelivery, WebPushSubscription
+from .web_push import BROWSER_SESSION, enqueue_push, push_available, subscription_data
 
 
 def preview_allowed(request, mobile):
@@ -106,6 +110,11 @@ def safe_destination(value):
             return value
     elif match.url_name == "qr_destination" and value == reverse(match.url_name, kwargs=match.kwargs):
         return value
+    elif match.url_name in ("wash_group_message", "wash_group_message_result", "customer_promo_message"):
+        pk = match.kwargs.get("pk", 1)
+        if (0 < pk < 2**63 and match.kwargs.get("group", "active") in CustomerGroups.Group.values
+                and value == reverse(match.url_name, kwargs=match.kwargs)):
+            return value
     elif match.url_name in ("wash_enrollment_review", "marketer_wash_edit", "owner_wash_dashboard", "wash_customer_groups",
                             "admin_invitation", "admin_requests", "admin_review", "admin_list", "admin_home",
                             "wash_status", "wash_qr", "wash_qr_svg", "customer_requests", "customer_review",
@@ -197,6 +206,118 @@ def wash_customer_groups(request, pk):
     return render(request, "accounts/wash_customer_groups.html", {
         "wash": wash,
         "groups": [(group.value, group.label, counts[group.value]) for group in CustomerGroups.Group],
+    })
+
+
+GROUP_CONFIRMATION_SALT = "accounts.group-message.v1"
+
+
+def group_recipient_ids(wash_id, group):
+    members = CustomerGroups(wash_id, timezone.now()).members(group).filter(
+        promo_enabled=True, customer__is_active=True,
+    )
+    if settings.PREVIEW_PORT == 8001:
+        members = members.filter(customer__mobile__in=settings.PREVIEW_MOBILES, customer__mobile__startswith="090000000")
+    return list(members.order_by("pk").values_list("pk", flat=True))
+
+
+def group_confirmation(user, wash, group, body, recipients):
+    return {
+        "owner": user.pk, "wash": wash.pk, "group": group,
+        "body": sha256(body.encode()).hexdigest(),
+        "recipients": sha256(",".join(map(str, recipients)).encode()).hexdigest(),
+    }
+
+
+@never_cache
+@require_http_methods(["GET", "HEAD", "POST"])
+@login_required(login_url="login")
+def wash_group_message(request, pk, group):
+    wash = owner_target(request, pk)
+    if group not in CustomerGroups.Group.values:
+        raise Http404
+    label = CustomerGroups.Group(group).label
+    form = GroupMessageForm(request.POST if request.method == "POST" else None)
+    recipients = group_recipient_ids(pk, group)
+    context = {"wash": wash, "group": group, "label": label, "recipient_count": len(recipients), "form": form}
+    if request.method != "POST":
+        return render(request, "accounts/wash_group_message.html", context)
+
+    action = request.POST.get("action")
+    fields = {"csrfmiddlewaretoken", "body", "action"}
+    if action == "send":
+        fields.add("confirmation")
+    if (action not in ("review", "send") or request.FILES or set(request.POST) - fields
+            or any(len(request.POST.getlist(field)) != 1 for field in fields - {"csrfmiddlewaretoken"})):
+        return HttpResponseBadRequest("درخواست ارسال معتبر نیست.")
+    if not form.is_valid():
+        return render(request, "accounts/wash_group_message.html", context, status=400)
+    body = form.cleaned_data["body"]
+    expected = group_confirmation(request.user, wash, group, body, recipients)
+    changed = False
+    if action == "send":
+        try:
+            payload = signing.loads(request.POST["confirmation"], salt=GROUP_CONFIRMATION_SALT, max_age=900)
+        except signing.SignatureExpired:
+            payload = None
+            changed = True
+        except signing.BadSignature:
+            return HttpResponseBadRequest("تأیید ارسال معتبر نیست.")
+        if payload:
+            nonce = payload.pop("nonce")
+            if any(payload[key] != expected[key] for key in ("owner", "wash", "group", "body")):
+                return HttpResponseBadRequest("تأیید ارسال با پیام مطابقت ندارد.")
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                                   [f"accounts.group-message:{nonce}"])
+                owner_target(request, pk)
+                if GroupMessage.objects.filter(pk=nonce, sender=request.user, wash=wash, group=group).exists():
+                    return redirect("wash_group_message_result", pk, group, nonce)
+                if recipients and payload == expected:
+                    locked = list(CustomerMembership.objects.filter(pk__in=recipients).order_by("pk")
+                                  .select_for_update().values_list("pk", flat=True))
+                    recipients = group_recipient_ids(pk, group)
+                    if locked == recipients:
+                        message = GroupMessage.objects.create(
+                            pk=nonce, wash=wash, sender=request.user, group=group, body=body,
+                        )
+                        deliveries = GroupMessageRecipient.objects.bulk_create(
+                            GroupMessageRecipient(message=message, membership_id=member) for member in recipients
+                        )
+                        enqueue_push(deliveries)
+                        return redirect("wash_group_message_result", pk, group, message.pk)
+                changed = True
+
+    context["recipient_count"] = len(recipients)
+    if recipients:
+        payload = group_confirmation(request.user, wash, group, body, recipients)
+        context.update(body=body, confirmation=signing.dumps(
+            {**payload, "nonce": str(uuid4())}, salt=GROUP_CONFIRMATION_SALT,
+        ))
+    context["confirmation_changed"] = changed
+    return render(request, "accounts/wash_group_message.html", context)
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def wash_group_message_result(request, pk, group, message_id):
+    wash = owner_target(request, pk)
+    message = get_object_or_404(GroupMessage, pk=message_id, wash=wash, sender=request.user, group=group)
+    push = WebPushDelivery.Status
+    totals = message.recipients.aggregate(
+        recipients=Count("pk", distinct=True),
+        subscribed=Count("pk", filter=Q(push_deliveries__isnull=False), distinct=True),
+        accepted=Count("push_deliveries", filter=Q(push_deliveries__status=push.ACCEPTED)),
+        pending=Count("push_deliveries", filter=Q(push_deliveries__status=push.PENDING)),
+        failed=Count("push_deliveries", filter=Q(push_deliveries__status=push.FAILED)),
+        skipped=Count("push_deliveries", filter=Q(push_deliveries__status=push.SKIPPED)),
+        uncertain=Count("push_deliveries", filter=Q(push_deliveries__status=push.UNCERTAIN)),
+    )
+    return render(request, "accounts/wash_group_message.html", {
+        "wash": wash, "group": group, "label": CustomerGroups.Group(group).label, "result": totals,
+        "without_push": totals["recipients"] - totals["subscribed"],
     })
 
 
@@ -382,7 +503,72 @@ def customer_survey_inbox(request):
     visits = Visit.survey_eligible_for(request.user.pk).select_related(
         "membership__wash",
     ).order_by("-approved_at", "-pk")
-    return render(request, "accounts/customer_survey_inbox.html", {"survey_visits": visits})
+    promotions = GroupMessageRecipient.for_customer(request.user.pk).select_related(
+        "message__wash",
+    ).order_by("-message__sent_at", "-pk")
+    return render(request, "accounts/customer_survey_inbox.html", {
+        "survey_visits": visits, "promotions": promotions,
+        "push_key": settings.WEB_PUSH_PUBLIC_KEY
+        if push_available(request.user.mobile) and has_customer_panel(request.user) else "",
+    })
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def customer_promo_message(request, message_id):
+    recipient = get_object_or_404(GroupMessageRecipient.for_customer(request.user.pk).select_related(
+        "message__wash",
+    ), message_id=message_id)
+    return render(request, "accounts/customer_promo_message.html", {"message": recipient.message})
+
+
+@never_cache
+@require_POST
+@login_required(login_url="login")
+@sensitive_post_parameters()
+def customer_push_subscription(request):
+    if not (has_customer_panel(request.user) and push_available(request.user.mobile)):
+        raise PermissionDenied
+    data = subscription_data(request.POST, request.user.mobile)
+    if not data or request.FILES:
+        return HttpResponseBadRequest("اشتراک اعلان معتبر نیست.")
+    browser_session = request.session.get(BROWSER_SESSION)
+    if not browser_session:
+        browser_session = str(uuid4())
+        request.session[BROWSER_SESSION] = browser_session
+    with transaction.atomic():
+        subscription, created = WebPushSubscription.objects.select_for_update().get_or_create(
+            endpoint=data["endpoint"], defaults={**data, "customer": request.user, "browser_session": browser_session},
+        )
+        if not created:
+            if (not subscription.active or subscription.customer_id != request.user.pk
+                    or (subscription.p256dh, subscription.auth) != (data["p256dh"], data["auth"])):
+                return JsonResponse({"error": "subscription_conflict"}, status=409)
+            WebPushSubscription.objects.filter(pk=subscription.pk).update(browser_session=browser_session)
+    return JsonResponse({"enabled": True})
+
+
+@never_cache
+@require_safe
+def customer_push_delivery(request, delivery_id):
+    session = request.session.get(BROWSER_SESSION)
+    if not (request.user.is_authenticated and request.user.is_active and session and 0 < delivery_id < 2**63):
+        raise Http404
+    delivery = get_object_or_404(WebPushDelivery.objects.filter(
+        status__in=(WebPushDelivery.Status.ACCEPTED, WebPushDelivery.Status.UNCERTAIN),
+        subscription__customer_id=request.user.pk, subscription__active=True, subscription__browser_session=session,
+        recipient__membership__in=CustomerMembership.approved_for(request.user.pk).filter(promo_enabled=True),
+        recipient__membership__wash_id=F("recipient__message__wash_id"),
+    ), pk=delivery_id)
+    return JsonResponse({"url": reverse("customer_promo_message", args=[delivery.recipient.message_id])})
+
+
+@never_cache
+@require_safe
+def push_worker(request):
+    return FileResponse((Path(settings.BASE_DIR) / "static/js/push-worker.js").open("rb"),
+                        content_type="application/javascript")
 
 
 @never_cache
@@ -944,6 +1130,9 @@ def marketer_application(request):
 def logout(request):
     if request.user.is_authenticated and request.POST.get("confirm") != "yes":
         return render(request, "accounts/welcome.html", {"signed_in": True, "confirm": True})
+    browser_session = request.session.get(BROWSER_SESSION)
+    if request.user.is_authenticated and browser_session:
+        WebPushSubscription.objects.filter(customer=request.user, browser_session=browser_session).update(active=False)
     auth.logout(request)
     return redirect("login")
 

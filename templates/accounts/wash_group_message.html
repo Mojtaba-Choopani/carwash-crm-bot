@@ -1,0 +1,64 @@
+{% extends "accounts/base.html" %}
+{% load customer_display static %}
+{% block title %}ارسال پیام گروهی{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مدیر اصلی کارواش" owner=True %}{% endblock %}
+{% block content %}
+<div class="lead">
+  <a class="icon" href="{% url 'wash_customer_groups' wash.id %}" aria-label="بازگشت به گروه‌های مشتریان">{% include "accounts/components/icon.html" with name="back" %}</a>
+  <small>مدیر اصلی کارواش</small>
+</div>
+<div class="hero"><h1>ارسال پیام گروهی</h1><p>{{ wash.name }}</p></div>
+<section class="panel group-message">
+  <h2>{{ label }}</h2>
+  {% if result %}
+    {% include "accounts/components/message.html" with kind="success" text="پیام در صندوق دریافت‌کنندگان ثبت شد." only %}
+    <p>تعداد دریافت‌کنندگان در برنامه <b>{{ result.recipients|persian_number }} نفر</b></p>
+    <dl class="push-results">
+      <div><dt>پذیرش توسط سرویس اعلان</dt><dd>{{ result.accepted|persian_number }}</dd></div>
+      <div><dt>اعلان در صف</dt><dd>{{ result.pending|persian_number }}</dd></div>
+      <div><dt>اعلان ناموفق</dt><dd>{{ result.failed|persian_number }}</dd></div>
+      <div><dt>اعلان ارسال‌نشده</dt><dd>{{ result.skipped|persian_number }}</dd></div>
+      <div><dt>وضعیت ارسال نامشخص</dt><dd>{{ result.uncertain|persian_number }}</dd></div>
+      <div><dt>گیرندگان بدون اشتراک واجد شرایط</dt><dd>{{ without_push|persian_number }}</dd></div>
+    </dl>
+    <p class="muted">پذیرش توسط سرویس اعلان، دریافت روی دستگاه را تأیید نمی‌کند.</p>
+    <a class="btn secondary full" href="{% url 'wash_group_message' wash.id group %}">پیام دیگر</a>
+  {% else %}
+    <p>تعداد دریافت‌کنندگان: <b>{{ recipient_count|persian_number }} نفر</b></p>
+    <div class="group-message-divider"></div>
+    {% include "accounts/components/message.html" with kind="warn" text="توجه: مشتری می‌تواند دریافت پیام از شما را مسدود کند؛ بنابراین در متن پیام‌های ارسالی دقت بفرمایید." only %}
+    {% if confirmation_changed %}
+      {% include "accounts/components/message.html" with kind="warn" text="گیرندگان تغییر کرده‌اند یا تأیید قبلی منقضی شده است. شمار جدید را بررسی کنید." only %}
+    {% endif %}
+    {% if not recipient_count %}
+      {% include "accounts/components/message.html" with text="این گروه گیرندهٔ واجد شرایط ندارد." only %}
+    {% endif %}
+    <form method="post" class="stack">
+      {% csrf_token %}
+      {% if confirmation %}
+        <p>متن و تعداد دریافت‌کنندگان را پیش از ارسال بررسی کنید.</p>
+        <p class="group-message-body" dir="auto">{{ body }}</p>
+        <textarea name="body" hidden>{{ body }}</textarea>
+        <input type="hidden" name="confirmation" value="{{ confirmation }}">
+      {% else %}
+        <p>متن مورد نظر خود را برای این گروه بنویسید و روی ارسال کلیک بفرمائید.</p>
+        <div>
+          {{ form.body.label_tag }}
+          {{ form.body }}
+          {{ form.body.errors }}
+          <div class="muted" id="message-counter" aria-live="polite">۰ کاراکتر</div>
+        </div>
+      {% endif %}
+      {% include "accounts/components/message.html" with kind="warn" text="پس از ارسال، امکان لغو پیام وجود ندارد." only %}
+      {% if confirmation %}
+        <button class="btn full" type="submit" name="action" value="send">تأیید و ارسال</button>
+        <a class="btn secondary full" href="{% url 'wash_group_message' wash.id group %}">لغو</a>
+      {% else %}
+        <button class="btn full" type="submit" name="action" value="review"{% if not recipient_count %} disabled{% endif %}>ارسال</button>
+      {% endif %}
+    </form>
+  {% endif %}
+</section>
+<a class="btn secondary full" href="{% url 'wash_customer_groups' wash.id %}">بازگشت به گروه‌های مشتریان</a>
+{% endblock %}
+{% block scripts %}{% if form and not confirmation %}<script src="{% static 'js/group-message.js' %}" defer></script>{% endif %}{% endblock %}

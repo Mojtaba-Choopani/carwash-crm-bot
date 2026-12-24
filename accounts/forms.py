@@ -5,6 +5,25 @@ from django import forms
 from .validators import DIGITS, normalize_mobile
 
 
+class GroupMessageForm(forms.Form):
+    body = forms.CharField(
+        label="متن پیام", max_length=2000,
+        widget=forms.Textarea(attrs={
+            "rows": 6, "placeholder": "متن پیام خود را اینجا بنویسید...", "aria-describedby": "message-counter",
+        }),
+        error_messages={"required": "متن پیام را وارد کنید.", "max_length": "حداکثر ۲۰۰۰ نویسه وارد کنید."},
+    )
+
+    def __init__(self, data=None):
+        super().__init__(data)
+        # HTML maxlength counts UTF-16 code units. The server and counter count Unicode characters.
+        self.fields["body"].widget.attrs.pop("maxlength", None)
+        # Browsers serialize textarea line breaks as CRLF.
+        if data is not None and "body" in data:
+            self.data = data.copy()
+            self.data["body"] = data["body"].replace("\r\n", "\n").replace("\r", "\n")
+
+
 class CustomerNameForm(forms.Form):
     full_name = forms.CharField(
         label="نام و نام خانوادگی", max_length=300,

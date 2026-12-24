@@ -1,5 +1,6 @@
+from base64 import urlsafe_b64encode
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 from datetime import datetime, timedelta, timezone as datetime_timezone
 from decimal import Decimal
 from io import StringIO
@@ -27,8 +28,10 @@ from .forms import CarWashEditForm, CarWashEnrollmentForm, CodeForm, LoginForm, 
 from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 from .views import invitation_signer, marketer_dashboard, safe_destination
 from .models import CarWashStatus, WashAdmin, WashAdminRequest
-from .models import CustomerGroups, CustomerMembership, CustomerRequest, Survey, Visit
-from .views import ADMIN_SALT, QR_SALT, change_customer_mobile, qr_target
+from .models import CustomerGroups, CustomerMembership, CustomerRequest, GroupMessage, GroupMessageRecipient, Survey, Visit
+from .models import WebPushDelivery, WebPushSubscription
+from .views import ADMIN_SALT, QR_SALT, change_customer_mobile, group_recipient_ids, qr_target
+from .web_push import claim_delivery, dispatch_delivery, safe_endpoint, send_to_provider
 
 
 class PostgreSQLRunner(DiscoverRunner):
@@ -2153,7 +2156,8 @@ class WashCustomerGroupsTests(RegistrationFixtures, TestCase):
         self.assertEqual(sum("accounts_visit" in query["sql"] for query in queries), 1)
         self.assertContains(response, 'lang="fa" dir="rtl"')
         self.assertIn("no-store", response.headers["Cache-Control"])
-        self.assertContains(response, 'disabled aria-describedby="group-messaging-status"', count=5)
+        for group in CustomerGroups.Group.values:
+            self.assertContains(response, reverse("wash_group_message", args=[self.wash.pk, group]))
         self.assertContains(response, "۰ <small>نفر</small>", count=5)
         self.assertContains(response, self.wash.name)
         self.assertNotContains(response, self.second.name)
@@ -2294,6 +2298,294 @@ class CustomerPanelTests(RegistrationFixtures, TestCase):
         self.assertEqual(MobileOTP.objects.get(pk=self.new_mobile).digest, "")
 
 
+class GroupMessageFixtures(RegistrationFixtures):
+    endpoint = "https://push.example.test/customer"
+    public_key = urlsafe_b64encode(b"\x04" + bytes(range(64))).decode().rstrip("=")
+    auth_key = urlsafe_b64encode(bytes(range(16))).decode().rstrip("=")
+    synthetic_mobile = "09000000096"
+    body = "پیشنهاد <script>نمونه</script>\nبرای مشتری"
+
+    def setUp(self):
+        super().setUp()
+        self.member = self.joined(self.person, self.wash)
+        self.compose = reverse("wash_group_message", args=[self.wash.pk, "active"])
+
+    def confirm(self, body=None):
+        body = self.body if body is None else body
+        review = self.owner_client.post(self.compose, {"body": body, "action": "review"})
+        self.assertEqual(review.status_code, 200)
+        return {"confirmation": review.context["confirmation"], "body": body, "action": "send"}
+
+    def enable_test_push(self):
+        self.person.mobile = self.synthetic_mobile
+        self.person.save(update_fields=["mobile"])
+        self.person_client = self.signed(self.person)
+        config = override_settings(
+            WEB_PUSH_PUBLIC_KEY=self.public_key, WEB_PUSH_TEST_MOBILES={self.synthetic_mobile},
+            WEB_PUSH_TEST_ENDPOINTS={self.endpoint},
+        )
+        config.enable()
+        self.addCleanup(config.disable)
+        route = reverse("customer_push_subscription")
+        data = {"endpoint": self.endpoint, "p256dh": self.public_key, "auth": self.auth_key}
+        self.assertEqual(self.person_client.post(route, data).status_code, 200)
+        return route, data
+
+
+@override_settings(
+    APPCARWASH_INVITATION_SIGNING_KEY="group-message-test-key", LOCAL_OTP_PREVIEW=True,
+    PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000", "09000000095", "09000000096"},
+)
+class GroupMessageTests(GroupMessageFixtures, TestCase):
+    def test_owner_consent_inbox_and_no_replay(self):
+        excluded = self.joined(self.other, self.wash)
+        CustomerMembership.objects.filter(pk=excluded.pk).update(promo_enabled=False)
+        self.joined(self.person, self.second)
+        self.assertEqual(self.person_client.get(self.compose).status_code, 404)
+        self.assertEqual(self.signed(self.other).post(self.compose, {"action": "send"}).status_code, 404)
+        self.assertEqual(self.owner_client.get(self.compose).context["recipient_count"], 1)
+        data = self.confirm()
+        sent = self.owner_client.post(self.compose, data)
+        result = self.owner_client.get(sent.url)
+        self.assertEqual(result.context["result"]["recipients"], 1)
+        self.assertEqual(result.context["without_push"], 1)
+        self.assertRedirects(self.owner_client.post(self.compose, data), sent.url)
+        message = GroupMessage.objects.get()
+        self.assertEqual(message.recipients.get().membership_id, self.member.pk)
+        detail = reverse("customer_promo_message", args=[message.pk])
+        self.assertContains(self.person_client.get(reverse("customer_survey_inbox")), detail)
+        viewed = self.person_client.get(detail)
+        self.assertContains(viewed, "&lt;script&gt;")
+        self.assertNotContains(viewed, "<script>")
+        self.assertEqual(self.signed(self.other).get(detail).status_code, 404)
+        self.assertEqual(self.owner_client.get(detail).status_code, 404)
+        self.person_client.post(reverse("customer_wash_detail", args=[self.wash.pk]), {"promo_enabled": "no"})
+        self.assertEqual(self.person_client.get(detail).status_code, 200)
+
+    @override_settings(PREVIEW_PORT=8001)
+    def test_acceptance_in_app_delivery_excludes_nonsynthetic_members(self):
+        self.joined(self.other, self.wash)
+        self.person.mobile = self.synthetic_mobile
+        self.person.save(update_fields=["mobile"])
+        self.assertEqual(self.owner_client.get(self.compose).context["recipient_count"], 1)
+        sent = self.owner_client.post(self.compose, self.confirm())
+        self.assertEqual(sent.status_code, 302)
+        self.assertEqual(GroupMessageRecipient.objects.get().membership_id, self.member.pk)
+
+    def test_form_limits_csrf_and_confirmation_integrity(self):
+        for body in (" ", "🧽" * 2001, "invalid\x00"):
+            self.assertEqual(self.owner_client.post(self.compose, {"body": body, "action": "review"}).status_code, 400)
+        data = self.confirm("🧽" * 1998 + "\r\nب")
+        owner = self.signed(self.owner, strict=True)
+        self.assertEqual(owner.post(self.compose, data).status_code, 403)
+        self.assertEqual(self.owner_client.post(self.compose, {**data, "body": "edited"}).status_code, 400)
+        self.assertEqual(self.owner_client.post(self.compose, {**data, "confirmation": "invalid"}).status_code, 400)
+        self.assertEqual(self.owner_client.post(self.compose, {**data, "action": ["review", "send"]}).status_code, 400)
+        self.assertFalse(GroupMessage.objects.exists())
+        self.assertEqual(self.owner_client.post(self.compose, data).status_code, 302)
+        self.assertEqual(len(GroupMessage.objects.get().body), 2000)
+
+    def test_same_size_changed_set_requires_new_confirmation(self):
+        data = self.confirm()
+        self.joined(self.other, self.wash)
+        CustomerMembership.objects.filter(pk=self.member.pk).update(promo_enabled=False)
+        changed = self.owner_client.post(self.compose, data)
+        self.assertTrue(changed.context["confirmation_changed"])
+        self.assertEqual(changed.context["recipient_count"], 1)
+        self.assertFalse(GroupMessage.objects.exists())
+        self.assertEqual(self.owner_client.post(
+            self.compose, {**data, "confirmation": changed.context["confirmation"]},
+        ).status_code, 302)
+        self.assertEqual(GroupMessageRecipient.objects.get().membership.customer_id, self.other.pk)
+
+    def test_empty_recipient_set_and_atomic_rollback(self):
+        data = self.confirm()
+        with patch("accounts.views.enqueue_push", side_effect=RuntimeError("test rollback")):
+            with self.assertRaises(RuntimeError):
+                self.owner_client.post(self.compose, data)
+        self.assertFalse(GroupMessage.objects.exists())
+        self.assertFalse(GroupMessageRecipient.objects.exists())
+        CustomerMembership.objects.filter(pk=self.member.pk).update(promo_enabled=False)
+        response = self.owner_client.post(self.compose, data)
+        self.assertEqual(response.context["recipient_count"], 0)
+        self.assertNotIn("confirmation", response.context)
+        self.assertFalse(GroupMessage.objects.exists())
+
+    def test_subscription_and_worker_are_bound_to_active_session(self):
+        route, data = self.enable_test_push()
+        stranger = self.joined(self.other, self.wash)
+        self.other.mobile = "09000000095"
+        self.other.save(update_fields=["mobile"])
+        with override_settings(WEB_PUSH_TEST_MOBILES={self.synthetic_mobile, self.other.mobile}):
+            self.assertEqual(self.signed(self.other).post(route, data).status_code, 409)
+        self.assertEqual(self.person_client.post(route, {**data, "endpoint": "https://127.0.0.1/x"}).status_code, 400)
+        self.assertEqual(self.owner_client.post(self.compose, self.confirm()).status_code, 302)
+        job = claim_delivery()
+        dispatch_delivery(job, lambda sub, delivery_id: (201, 0))
+        url = reverse("customer_push_delivery", args=[job.pk])
+        self.assertEqual(self.person_client.get(url).status_code, 200)
+        self.assertEqual(self.signed(self.person).get(url).status_code, 404)
+        self.assertEqual(self.signed(self.other).get(url).status_code, 404)
+        self.assertEqual(Client().get(url).status_code, 404)
+        self.assertEqual(WebPushDelivery.objects.get().status, WebPushDelivery.Status.ACCEPTED)
+        self.assertEqual(self.person_client.post(reverse("logout"), {"confirm": "yes"}).status_code, 302)
+        self.assertFalse(WebPushSubscription.objects.get().active)
+        self.assertEqual(self.person_client.get(url).status_code, 404)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            WebPushDelivery.objects.create(
+                recipient=GroupMessageRecipient.objects.get(membership=stranger),
+                subscription=WebPushSubscription.objects.get(),
+            )
+
+    def test_opt_out_and_expiration_do_not_remove_in_app_message(self):
+        route, data = self.enable_test_push()
+        self.owner_client.post(self.compose, self.confirm())
+        first = claim_delivery()
+        CustomerMembership.objects.filter(pk=self.member.pk).update(promo_enabled=False)
+        with patch("accounts.web_push.send_to_provider") as send:
+            dispatch_delivery(first, send)
+            send.assert_not_called()
+        self.assertEqual(WebPushDelivery.objects.get(pk=first.pk).status, WebPushDelivery.Status.SKIPPED)
+        CustomerMembership.objects.filter(pk=self.member.pk).update(promo_enabled=True)
+        self.owner_client.post(self.compose, self.confirm())
+        expired = claim_delivery()
+        dispatch_delivery(expired, lambda sub, delivery_id: (410, 0))
+        self.assertEqual(WebPushDelivery.objects.get(pk=expired.pk).status, WebPushDelivery.Status.FAILED)
+        self.assertFalse(WebPushSubscription.objects.get().active)
+        self.assertEqual(self.person_client.post(route, data).status_code, 409)
+        self.assertEqual(GroupMessageRecipient.for_customer(self.person.pk).count(), 2)
+
+    def test_bounded_retries_and_ambiguous_provider_failure(self):
+        self.enable_test_push()
+        self.owner_client.post(self.compose, self.confirm())
+        for index in range(3):
+            job = claim_delivery()
+            dispatch_delivery(job, lambda sub, delivery_id: (429, 300))
+            job.refresh_from_db()
+            self.assertEqual(job.attempts, index + 1)
+            self.assertIsNone(claim_delivery())
+            if index < 2:
+                self.assertEqual(job.status, WebPushDelivery.Status.PENDING)
+                self.assertGreater(job.next_attempt_at, timezone.now() + timedelta(seconds=290))
+                WebPushDelivery.objects.update(next_attempt_at=timezone.now())
+        self.assertEqual(job.status, WebPushDelivery.Status.FAILED)
+        self.owner_client.post(self.compose, self.confirm())
+        job = claim_delivery()
+        dispatch_delivery(job, send_to_provider)
+        self.assertEqual(WebPushDelivery.objects.get(pk=job.pk).status, WebPushDelivery.Status.FAILED)
+        self.owner_client.post(self.compose, self.confirm())
+        job = claim_delivery()
+        dispatch_delivery(job, lambda sub, delivery_id: (None, 0))
+        self.assertEqual(WebPushDelivery.objects.get(pk=job.pk).status, WebPushDelivery.Status.UNCERTAIN)
+        self.assertIsNone(claim_delivery())
+
+    def test_database_rejects_cross_wash_recipient(self):
+        self.owner_client.post(self.compose, self.confirm())
+        elsewhere = self.joined(self.person, self.second)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            GroupMessageRecipient.objects.create(message=GroupMessage.objects.get(), membership=elsewhere)
+        for endpoint in ("http://fcm.googleapis.com/x", "https://fcm.googleapis.com@other.example/x",
+                         "https://fcm.googleapis.com:443/x", "https://fcm.googleapis.com.evil.example/x",
+                         "https://fcm.googleapis.com\\@evil.example/x", "https://127.0.0.1/private"):
+            self.assertFalse(safe_endpoint(endpoint))
+
+    def test_provider_request_uses_encrypted_payload_and_does_not_follow_redirects(self):
+        from pathlib import Path
+
+        from cryptography.hazmat.primitives import serialization
+        from py_vapid import Vapid
+        from requests import Response
+
+        vapid = Vapid()
+        vapid.generate_keys()
+        public = vapid.public_key.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        subscription = WebPushSubscription(
+            endpoint="https://fcm.googleapis.com/fcm/send/isolated-test",
+            p256dh=urlsafe_b64encode(public).decode().rstrip("="), auth=self.auth_key,
+        )
+        response = Response()
+        response.status_code = 302
+        response.headers["Location"] = "https://127.0.0.1/private"
+        response._content_consumed = True
+        with override_settings(WEB_PUSH_SUBJECT="mailto:operator@example.test"):
+            with (patch("accounts.web_push.live_push_key_path", return_value=Path("unused-test-key")),
+                  patch.object(Vapid, "from_file", return_value=vapid),
+                  patch("requests.Session.post", return_value=response) as post):
+                self.assertEqual(send_to_provider(subscription, 51), (302, 0))
+        post.assert_called_once()
+        args, kwargs = post.call_args
+        self.assertEqual(args, (subscription.endpoint,))
+        self.assertFalse(kwargs["allow_redirects"])
+        self.assertTrue(kwargs["stream"])
+        self.assertEqual(kwargs["headers"]["Content-Encoding"], "aes128gcm")
+        self.assertNotIn(b'"delivery"', kwargs["data"])
+
+
+@override_settings(
+    APPCARWASH_INVITATION_SIGNING_KEY="group-message-test-key", LOCAL_OTP_PREVIEW=True,
+    PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000", "09000000096"},
+)
+class GroupMessageRaceTests(GroupMessageFixtures, TransactionTestCase):
+    def race_operations(self, *operations):
+        barrier = Barrier(len(operations))
+
+        def run(operation):
+            try:
+                barrier.wait(timeout=10)
+                return operation()
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=len(operations)) as pool:
+            return list(pool.map(run, operations))
+
+    def test_same_confirmation_concurrent_send_creates_one_message(self):
+        data = self.confirm()
+        other_client = self.signed(self.owner)
+        results = self.race_operations(
+            lambda: self.owner_client.post(self.compose, data),
+            lambda: other_client.post(self.compose, data),
+        )
+        self.assertEqual([result.status_code for result in results], [302, 302])
+        self.assertEqual(results[0].url, results[1].url)
+        self.assertEqual(GroupMessage.objects.count(), 1)
+        self.assertEqual(GroupMessageRecipient.objects.count(), 1)
+
+    def test_two_workers_claim_one_delivery_once(self):
+        self.enable_test_push()
+        self.owner_client.post(self.compose, self.confirm())
+        results = self.race_operations(claim_delivery, claim_delivery)
+        self.assertEqual(sum(result is not None for result in results), 1)
+        self.assertEqual(WebPushDelivery.objects.get().attempts, 1)
+
+    def test_opt_out_committed_while_sending_excludes_recipient(self):
+        data = self.confirm()
+        selected = Event()
+
+        def find_recipients(wash_id, group):
+            ids = group_recipient_ids(wash_id, group)
+            selected.set()
+            return ids
+
+        def send():
+            try:
+                return self.owner_client.post(self.compose, data)
+            finally:
+                connection.close()
+
+        with (ThreadPoolExecutor(max_workers=1) as pool,
+              patch("accounts.views.group_recipient_ids", side_effect=find_recipients)):
+            with transaction.atomic():
+                CustomerMembership.objects.filter(pk=self.member.pk).update(promo_enabled=False)
+                response = pool.submit(send)
+                self.assertTrue(selected.wait(timeout=10))
+            response = response.result(timeout=10)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context["confirmation_changed"])
+        self.assertEqual(response.context["recipient_count"], 0)
+        self.assertFalse(GroupMessage.objects.exists())
+
+
 @override_settings(LOCAL_OTP_PREVIEW=True, APPCARWASH_INVITATION_SIGNING_KEY="isolated-test-key",
                    APPCARWASH_QR_BASE_URL="https://wash.example",
                    PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000"})
@@ -2417,8 +2709,10 @@ class IdentityTests(SimpleTestCase):
             {field.name for field in User._meta.get_fields() if not field.concrete},
             {"marketerrequest", "superadmin", "marketer", "carwashenrollmentrequest",
              "admin_applications", "admin_reviews", "washadmin", "carwashstatus",
-             "customer_requests", "customer_reviews", "customermembership"},
+             "customer_requests", "customer_reviews", "customermembership", "groupmessage", "webpushsubscription"},
         )
+        self.assertIs(User._meta.get_field("groupmessage").field, GroupMessage._meta.get_field("sender"))
+        self.assertIs(User._meta.get_field("webpushsubscription").field, WebPushSubscription._meta.get_field("customer"))
         self.assertIs(User._meta.get_field("carwashstatus").field, CarWashStatus._meta.get_field("reported_by"))
         for role in (SuperAdmin, Marketer):
             self.assertTrue(role._meta.pk.one_to_one)

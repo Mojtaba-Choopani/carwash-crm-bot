@@ -118,6 +118,11 @@ input,select,textarea{min-width:0}
 input,textarea,select{border:1px solid #cddce4;border-radius:9px;background:#fff;color:var(--ink);padding:10px 12px;width:100%;min-height:44px}
 input[type=tel],input[dir=ltr]{direction:ltr;text-align:left}
 textarea{resize:vertical;min-height:95px}
+.group-message textarea { min-height: 150px }
+.group-message-divider { border-top: 1px solid #e5eef2; margin-block: 12px }
+.group-message-body { white-space: pre-wrap; overflow-wrap: anywhere }
+.push-results div { display: flex; justify-content: space-between; gap: 12px }
+.push-results dd { margin: 0 }
 .field{margin-bottom:15px}
 .field small{display:block;margin-top:4px}
 .btn{border:0;border-radius:10px;padding:10px 14px;background:var(--blue);color:white;font-weight:bold;min-height:44px}

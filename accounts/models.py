@@ -410,6 +410,78 @@ class CustomerGroups:
         })
 
 
+class GroupMessage(models.Model):
+    id = models.UUIDField(primary_key=True, editable=False)
+    wash = models.ForeignKey(CarWash, on_delete=models.PROTECT)
+    sender = models.ForeignKey(User, on_delete=models.PROTECT)
+    group = models.CharField(max_length=8, choices=CustomerGroups.Group.choices)
+    body = models.CharField(max_length=2000)
+    sent_at = models.DateTimeField(default=timezone.now, editable=False)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=~models.Q(body=""), name="group_message_body_present"),
+            models.CheckConstraint(
+                condition=models.Q(group__in=CustomerGroups.Group.values), name="group_message_known_group",
+            ),
+        ]
+
+
+class GroupMessageRecipient(models.Model):
+    id = models.BigAutoField(primary_key=True)
+    message = models.ForeignKey(GroupMessage, on_delete=models.PROTECT, related_name="recipients")
+    membership = models.ForeignKey(CustomerMembership, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["message", "membership"], name="one_group_message_per_membership"),
+        ]
+
+    @classmethod
+    def for_customer(cls, customer_id):
+        return cls.objects.filter(
+            membership__customer_id=customer_id, membership__wash_id=models.F("message__wash_id"),
+        )
+
+
+class WebPushSubscription(models.Model):
+    id = models.BigAutoField(primary_key=True)
+    customer = models.ForeignKey(User, on_delete=models.PROTECT)
+    endpoint = models.URLField(max_length=2048, unique=True)
+    p256dh = models.CharField(max_length=87)
+    auth = models.CharField(max_length=22)
+    browser_session = models.UUIDField()
+    active = models.BooleanField(default=True)
+
+
+class WebPushDelivery(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending"
+        ACCEPTED = "accepted"
+        FAILED = "failed"
+        SKIPPED = "skipped"
+        UNCERTAIN = "uncertain"
+
+    id = models.BigAutoField(primary_key=True)
+    recipient = models.ForeignKey(GroupMessageRecipient, on_delete=models.PROTECT, related_name="push_deliveries")
+    subscription = models.ForeignKey(WebPushSubscription, on_delete=models.PROTECT)
+    status = models.CharField(max_length=9, choices=Status.choices, default=Status.PENDING)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    next_attempt_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["recipient", "subscription"], name="one_push_per_subscription"),
+            models.CheckConstraint(
+                condition=models.Q(status__in=("pending", "accepted", "failed", "skipped", "uncertain")),
+                name="web_push_known_status",
+            ),
+            models.CheckConstraint(condition=models.Q(attempts__lte=3), name="web_push_max_attempts"),
+        ]
+        indexes = [models.Index(fields=["next_attempt_at", "id"], condition=models.Q(status="pending"),
+                                name="web_push_due")]
+
+
 class Survey(models.Model):
     visit = models.OneToOneField(Visit, primary_key=True, on_delete=models.PROTECT)
     rating = models.PositiveSmallIntegerField()

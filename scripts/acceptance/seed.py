@@ -1,5 +1,6 @@
 """Provision the dedicated local database or seed the survey acceptance scenario."""
 import getpass
+import json
 import os
 import re
 import sys
@@ -121,13 +122,48 @@ def login(role):
     return client
 
 
+def mobile_fixture(role, wash):
+    from accounts.models import CustomerMembership, User, Visit
+    from accounts.views import admin_memberships
+
+    pair = (MOBILES[role], MOBILES[f"{role}_target"])
+    accounts = list(User.objects.filter(mobile__in=pair))
+    if not accounts:
+        return None
+
+    matches = []
+    for customer in accounts:
+        visits = Visit.survey_eligible_for(customer.pk).filter(
+            membership__in=CustomerMembership.approved_for(customer.pk).filter(wash=wash),
+        ).order_by("pk")
+        visit_id = visits.values_list("pk", flat=True).first()
+        admin_id = admin_memberships(customer).filter(wash=wash).values_list("pk", flat=True).first()
+        if visit_id and admin_id:
+            matches.append((customer, visit_id, admin_id))
+    if len(matches) != 1:
+        raise RuntimeError(f"{role}: expected one account with an approved visit and active Wash Admin membership, "
+                           f"found {len(matches)} among {len(accounts)} accounts.")
+
+    customer, visit_id, admin_id = matches[0]
+    alternate = pair[1] if customer.mobile == pair[0] else pair[0]
+    other = next((account for account in accounts if account.pk != customer.pk), None)
+    if other and any(getattr(other, name).exists() for name in (
+        "customer_requests", "customermembership_set", "admin_applications", "washadmin_set",
+        "marketerrequest_set", "carwashenrollmentrequest_set",
+    )):
+        raise RuntimeError(f"{role}: the alternate number belongs to another account with business history.")
+
+    return {"user_id": customer.pk, "mobile": customer.mobile, "alternate": alternate,
+            "alternate_occupied": other is not None, "visit_id": visit_id, "admin_id": admin_id}
+
+
 def seed_survey():
     from django.urls import reverse
     from django.db import connection, transaction
     from django.utils import timezone
 
     from accounts.models import CarWash, CarWashEnrollmentRequest, CustomerRequest, MarketerRequest
-    from accounts.models import Survey, User, Visit, WashAdmin, WashAdminRequest
+    from accounts.models import Survey, Visit, WashAdminRequest
 
     def enroll(owner, marketer, name):
         invitation = urlsplit(marketer.get(reverse("marketer_dashboard")).context["invitation_url"]).path
@@ -193,15 +229,14 @@ def seed_survey():
                     not Survey.objects.filter(visit=baseline, rating=expected).exists()):
                 raise RuntimeError("Survey fixture conflicts with existing acceptance history.")
         missing = []
-        for role in ("change_browser", "change_manual"):
-            accounts = User.objects.filter(mobile__in=(MOBILES[role], MOBILES[f"{role}_target"]))
-            customer = accounts.first()
-            if not customer:
+        mobile_roles = ("change_browser", "change_manual")
+        fixtures = {}
+        for role in mobile_roles:
+            fixture = mobile_fixture(role, wash_b)
+            if fixture is None:
                 missing.append(role)
-            elif (accounts.count() != 1
-                  or not Visit.survey_eligible_for(customer.pk).filter(membership__wash=wash_b).exists()
-                  or not WashAdmin.objects.filter(user=customer, wash=wash_b, is_active=True).exists()):
-                raise RuntimeError("Mobile-change fixture conflicts with existing acceptance history.")
+            else:
+                fixtures[role] = fixture
         if missing:
             # Keep login codes available for browser and manual acceptance immediately after seeding.
             with patch("django.utils.timezone.now", return_value=timezone.now() - timedelta(minutes=6)):
@@ -214,8 +249,12 @@ def seed_survey():
                     post(customer, invite, {"full_name": "ادمین آزمایشی ۱۵", "mobile": MOBILES[role]})
                     request = WashAdminRequest.objects.get(wash=wash_b, applicant__mobile=MOBILES[role])
                     post(owner, reverse("admin_review", args=[wash_b.pk, request.pk]), {"decision": "approve"})
+                    fixture = mobile_fixture(role, wash_b)
+                    if fixture is None:
+                        raise RuntimeError(f"{role}: the fixture workflow did not create an account.")
+                    fixtures[role] = fixture
     print(f"Survey fixture {'created' if seeded else 'reused'}: owner washes {wash_a.pk}, {wash_b.pk}.")
-    print("Mobile-change acceptance accounts verified.")
+    print(f"Mobile-change fixtures verified: {json.dumps(fixtures, sort_keys=True)}")
 
 
 def main(action):
@@ -228,17 +267,27 @@ def main(action):
 
     from django.test import override_settings
     from django.test.utils import setup_test_environment, teardown_test_environment
-    from django.db import connection
+    from django.db import connection, transaction
 
     from accounts.management.commands.preview import verify_local_database
-    from accounts.models import User
+    from accounts.models import CarWash, User
 
     if action == "verify-migrator":
         verify_local_database(DATABASE, MIGRATOR)
         return
-    if action not in {"verify-runtime", "bootstrap-user", "survey"}:
+    if action not in {"verify-runtime", "bootstrap-user", "survey", "mobile-fixture"}:
         raise RuntimeError("Unknown acceptance action.")
     verify_local_database(DATABASE, RUNTIME)
+    if action == "mobile-fixture":
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute("SET TRANSACTION READ ONLY")
+            wash = CarWash.objects.get(enrollment__applicant__mobile=MOBILES["owner"], name=WASH_B)
+            fixture = mobile_fixture("change_browser", wash)
+            if fixture is None:
+                raise RuntimeError("Browser mobile-change fixture is missing. Run Seed.")
+        print(json.dumps(fixture))
+        return
     if action == "verify-runtime":
         with connection.cursor() as cursor:
             cursor.execute("""
@@ -254,6 +303,10 @@ def main(action):
                 ("accounts_user", ["full_name", "last_login", "mobile", "session_version"]),
                 ("accounts_mobileotp", ["challenge", "digest", "failures", "purpose", "sent_at"]),
                 ("accounts_customermembership", ["promo_enabled"]),
+                ("accounts_groupmessage", []),
+                ("accounts_groupmessagerecipient", []),
+                ("accounts_webpushsubscription", ["active", "browser_session"]),
+                ("accounts_webpushdelivery", ["attempts", "next_attempt_at", "status"]),
             ):
                 cursor.execute("""
                     SELECT attname FROM pg_attribute
@@ -262,7 +315,16 @@ def main(action):
                     ORDER BY attname
                 """, (f"public.{table}",))
                 if [row[0] for row in cursor.fetchall()] != allowed:
-                    raise RuntimeError("Unexpected acceptance profile UPDATE privileges.")
+                    raise RuntimeError(f"Unexpected acceptance UPDATE grants on {table}.")
+            for table in ("groupmessage", "groupmessagerecipient", "webpushsubscription", "webpushdelivery"):
+                cursor.execute("""
+                    SELECT has_table_privilege(current_user, %s, 'SELECT'),
+                           has_table_privilege(current_user, %s, 'INSERT'),
+                           has_table_privilege(current_user, %s, 'DELETE,TRUNCATE,TRIGGER,UPDATE'),
+                           has_any_column_privilege(current_user, %s, 'REFERENCES')
+                """, (f"public.accounts_{table}",) * 4)
+                if cursor.fetchone() != (True, True, False, False):
+                    raise RuntimeError(f"Unexpected acceptance table grants on {table}.")
         print("Acceptance runtime grants and isolation verified.")
         return
     if action == "bootstrap-user":

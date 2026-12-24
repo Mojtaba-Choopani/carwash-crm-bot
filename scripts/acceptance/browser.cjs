@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -214,10 +215,14 @@ async function customerPanel(browser) {
   assert.equal(differences.length, 0, 'Paired customer UI geometry/styles differ from the reference.');
 }
 
-async function customerMobile(browser, source = '09000000010') {
-  const pair = ['09000000010', '09000000011'];
-  assert.ok(pair.includes(source), 'Use the dedicated browser identity.');
-  const target = pair.find(number => number !== source);
+async function customerMobile(browser, expectedSource) {
+  const launcher = path.join(__dirname, 'preview.ps1');
+  const { mobile: source, alternate: target, alternate_occupied: occupied } = JSON.parse(execFileSync(
+    'powershell.exe', ['-NoProfile', '-File', launcher, '-Action', 'MobileFixture'],
+    { encoding: 'utf8', timeout: 15000 },
+  ));
+  if (expectedSource !== undefined) assert.equal(source, expectedSource, 'Source does not match the current fixture number.');
+  assert.ok(!occupied, 'The alternate fixture number already belongs to a different account.');
   const profile = '/customer/profile/';
   const change = await login(browser, source);
   await open(change, profile);
@@ -261,14 +266,65 @@ async function customerStatusTimer(browser) {
   console.log('Customer status timer PASS: the first expiring report revalidated the open list.');
 }
 
+async function groupMessages(browser) {
+  const owner = await login(browser, '09000000004');
+  await open(owner, '/owner/washes/');
+  await owner.getByRole('link', {name: WASH_A, exact: false}).first().click();
+  await owner.getByRole('link', {name: /مدیریت مشتریان/}).first().click();
+  await owner.locator('.customer-group-active').getByRole('link', {name: 'ارسال پیام'}).click();
+  await owner.getByRole('heading', {name: 'ارسال پیام گروهی'}).waitFor();
+  for (const width of [390, 1280]) await layout(owner, width);
+  const composer = owner.locator('#id_body');
+  await composer.fill('  آ🧽  ');
+  assert.equal(await owner.locator('#message-counter').innerText(), '۲ کاراکتر');
+
+  const workerPage = await browser.newPage();
+  await open(workerPage, '/');
+  const [worker] = await Promise.all([
+    workerPage.context().waitForEvent('serviceworker', {timeout: 5000}),
+    workerPage.evaluate(async () => {
+      await navigator.serviceWorker.register('/push-worker.js');
+      await navigator.serviceWorker.ready;
+    }),
+  ]);
+  const evidence = await worker.evaluate(async () => {
+    const displayed = [];
+    self.registration.showNotification = async (title, options) => { displayed.push({title, options}); };
+    async function deliver(id) {
+      let completed;
+      const event = new Event('push');
+      event.data = {json: () => ({delivery: id})};
+      event.waitUntil = result => { completed = result; };
+      self.dispatchEvent(event);
+      await completed;
+    }
+
+    await deliver('1');
+    const refused = displayed.length === 0;
+    const route = '/customer/messages/promotions/01234567-0123-0123-0123-0123456789ab/';
+    self.fetch = async () => new Response(JSON.stringify({url: route}), {status: 200});
+    await deliver('1');
+    return {refused, displayed};
+  });
+  assert.equal(evidence.refused, true);
+  assert.equal(evidence.displayed.length, 1);
+  assert.equal(evidence.displayed[0].options.tag, 'delivery-1');
+  assert.equal(evidence.displayed[0].options.body, 'پیام جدیدی در برنامه دارید.');
+  console.log(`Section 17 composer: ${new URL(owner.url()).pathname}`);
+  await owner.context().close();
+  await workerPage.context().close();
+  console.log('Section 17 PASS: scoped RTL DOM and counter, real anonymous worker gate and simulated Push display.');
+}
+
 module.exports = { open, launch, login, layout, signature };
 
 if (require.main === module) {
   (async () => {
     const scenario = {
       survey, customer: customerPanel, 'customer-mobile': customerMobile, 'customer-status': customerStatusTimer,
+      'group-messages': groupMessages,
     }[process.argv[2]];
-    assert.ok(scenario, 'Select the survey, customer, customer-mobile or customer-status scenario.');
+    assert.ok(scenario, 'Select survey, customer, customer-mobile, customer-status or group-messages.');
     const browser = await launch();
     try { await scenario(browser, process.argv[3]); } finally { await browser.close(); }
   })().catch(error => {

@@ -1,0 +1,16 @@
+{% extends "accounts/base.html" %}
+{% load tz %}
+{% block title %}پیام تبلیغاتی کارواش{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مشتری" customer=True current="messages" %}{% endblock %}
+{% block content %}
+<div class="lead">
+  <a class="icon" href="{% url 'customer_survey_inbox' %}" aria-label="بازگشت به پیام‌ها">{% include "accounts/components/icon.html" with name="back" %}</a>
+  <small>مشتری</small>
+</div>
+<div class="hero"><h1>پیام تبلیغاتی کارواش</h1><p>{{ message.wash.name }}</p></div>
+<section class="panel">
+  <p class="group-message-body" dir="auto">{{ message.body }}</p>
+  <p class="muted">{{ message.sent_at|timezone:"Asia/Tehran"|date:"Y/m/d H:i" }}</p>
+</section>
+<a class="btn secondary full" href="{% url 'customer_wash_detail' message.wash_id %}">تنظیمات پیام‌های این کارواش</a>
+{% endblock %}

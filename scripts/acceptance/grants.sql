@@ -30,6 +30,10 @@ GRANT SELECT (id, enrollment_id, name, manager_first_name, manager_last_name, ma
 GRANT UPDATE (last_login, full_name, mobile, session_version) ON public.accounts_user TO appcarwash_acceptance_app;
 GRANT UPDATE (challenge, digest, sent_at, failures, purpose) ON public.accounts_mobileotp TO appcarwash_acceptance_app;
 GRANT UPDATE (promo_enabled) ON public.accounts_customermembership TO appcarwash_acceptance_app;
+GRANT SELECT, INSERT ON public.accounts_groupmessage, public.accounts_groupmessagerecipient,
+    public.accounts_webpushsubscription, public.accounts_webpushdelivery TO appcarwash_acceptance_app;
+GRANT UPDATE (browser_session, active) ON public.accounts_webpushsubscription TO appcarwash_acceptance_app;
+GRANT UPDATE (status, attempts, next_attempt_at) ON public.accounts_webpushdelivery TO appcarwash_acceptance_app;
 GRANT UPDATE (status, reviewed_at) ON public.accounts_carwashenrollmentrequest TO appcarwash_acceptance_app;
 GRANT UPDATE (status, reviewed_by_id, reviewed_at) ON public.accounts_customerrequest,
     public.accounts_marketerrequest, public.accounts_washadminrequest TO appcarwash_acceptance_app;

@@ -11,7 +11,6 @@
   <h1>مدیریت مشتریان</h1>
   <p>{{ wash.name }}</p>
 </div>
-<p class="muted" id="group-messaging-status">ارسال پیام گروهی هنوز در دسترس نیست.</p>
 {% for key, label, count in groups %}
   <section class="panel customer-group customer-group-{{ key }}" aria-labelledby="customer-group-{{ key }}">
     <div class="row">
@@ -21,7 +20,7 @@
       </div>
       {% if key == "loyal" %}<div class="customer-group-icon" aria-hidden="true">♥</div>{% endif %}
     </div>
-    <button class="btn secondary full" type="button" disabled aria-describedby="group-messaging-status">ارسال پیام</button>
+    <a class="btn secondary full" href="{% url 'wash_group_message' wash.id key %}">ارسال پیام</a>
   </section>
 {% endfor %}
 {% endblock %}

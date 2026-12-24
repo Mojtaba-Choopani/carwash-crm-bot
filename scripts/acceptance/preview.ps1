@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Provision', 'Migrate', 'Seed', 'Serve')]
+    [ValidateSet('Provision', 'Migrate', 'Seed', 'MobileFixture', 'Serve')]
     [string]$Action
 )
 
@@ -85,6 +85,11 @@ try {
             $env:PGUSER = 'appcarwash_acceptance_app'
             $env:PGPASSWORD = Read-Secret $credentials.Runtime
             Invoke-Python $seed survey
+        }
+        'MobileFixture' {
+            $env:PGUSER = 'appcarwash_acceptance_app'
+            $env:PGPASSWORD = Read-Secret $credentials.Runtime
+            Invoke-Python $seed mobile-fixture
         }
         'Serve' {
             $env:PGUSER = 'appcarwash_acceptance_app'

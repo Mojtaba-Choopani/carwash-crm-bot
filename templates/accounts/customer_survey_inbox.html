@@ -1,5 +1,5 @@
 {% extends "accounts/base.html" %}
-{% load tz %}
+{% load static tz %}
 {% block title %}پیام‌ها و درخواست‌ها{% endblock %}
 {% block shell %}{% include "accounts/components/navigation.html" with role="مشتری" customer=True current="messages" %}{% endblock %}
 {% block content %}
@@ -8,6 +8,18 @@
   <small>مشتری</small>
 </div>
 <h2>پیام‌ها و درخواست‌ها</h2><p class="muted">مشتری</p>
+{% if push_key %}
+  <form method="post" action="{% url 'customer_push_subscription' %}" id="web-push-form"
+        data-public-key="{{ push_key }}" data-worker="{% url 'push_worker' %}" hidden>
+    {% csrf_token %}
+    <button class="btn secondary full" type="submit">فعال‌سازی اعلان‌های این مرورگر</button>
+    <p class="muted" role="status"></p>
+  </form>
+{% endif %}
+{% for promotion in promotions %}
+  {% url "customer_promo_message" promotion.message_id as destination %}
+  {% include "accounts/components/card.html" with icon="bell" label="پیام تبلیغاتی کارواش" description=promotion.message.wash.name href=destination only %}
+{% endfor %}
 {% for visit in survey_visits %}
   {% url "customer_survey" visit.pk as destination %}
   {% with arrived=visit.approved_at|timezone:"Asia/Tehran"|date:"Y/m/d H:i" %}
@@ -16,6 +28,7 @@
     {% endwith %}
   {% endwith %}
 {% empty %}
-  {% include "accounts/components/message.html" with text="پیامی ندارید." %}
+  {% if not promotions %}{% include "accounts/components/message.html" with text="پیامی ندارید." %}{% endif %}
 {% endfor %}
 {% endblock %}
+{% block scripts %}{% if push_key %}<script src="{% static 'js/web-push.js' %}" defer></script>{% endif %}{% endblock %}
