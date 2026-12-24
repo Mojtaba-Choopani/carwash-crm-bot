@@ -514,13 +514,20 @@ def customer_survey_inbox(request):
 
 
 @never_cache
-@require_safe
+@require_http_methods(["GET", "HEAD", "POST"])
 @login_required(login_url="login")
 def customer_promo_message(request, message_id):
     recipient = get_object_or_404(GroupMessageRecipient.for_customer(request.user.pk).select_related(
-        "message__wash",
+        "message__wash", "membership",
     ), message_id=message_id)
-    return render(request, "accounts/customer_promo_message.html", {"message": recipient.message})
+    if request.method == "POST":
+        error = update_customer_promo_preference(request, wash_id=recipient.message.wash_id)
+        if error is not None:
+            return error
+        return redirect("customer_promo_message", message_id=message_id)
+    return render(request, "accounts/customer_promo_message.html", {
+        "message": recipient.message, "membership": recipient.membership,
+    })
 
 
 @never_cache
@@ -1342,12 +1349,9 @@ def customer_wash_detail(request, pk):
     if not 0 < pk < 2**63:
         raise Http404
     if request.method == "POST":
-        value = posted_choice(request, "promo_enabled", ("yes", "no"))
-        if not value:
-            return HttpResponseBadRequest("تنظیم پیام تبلیغاتی معتبر نیست.")
-        updated = CustomerMembership.approved_for(request.user.pk).filter(wash_id=pk).update(promo_enabled=value == "yes")
-        if not updated:
-            raise Http404
+        error = update_customer_promo_preference(request, wash_id=pk)
+        if error is not None:
+            return error
         return redirect("customer_wash_detail", pk=pk)
     membership = get_object_or_404(customer_wash_rows(request.user), wash_id=pk)
     customer_wash_display(membership, timezone.now())
@@ -1356,6 +1360,14 @@ def customer_wash_detail(request, pk):
         "membership": membership, "wash": membership.wash, "coordinates": coordinates,
         "directions_url": "https://www.google.com/maps/dir/?" + urlencode({"api": 1, "destination": coordinates}),
     })
+
+
+def update_customer_promo_preference(request, *, wash_id):
+    value = posted_choice(request, "promo_enabled", ("yes", "no"))
+    if value is None:
+        return HttpResponseBadRequest("تنظیم پیام تبلیغاتی معتبر نیست.")
+    if not CustomerMembership.approved_for(request.user.pk).filter(wash_id=wash_id).update(promo_enabled=value == "yes"):
+        raise Http404
 
 
 def invalid_stage(request):

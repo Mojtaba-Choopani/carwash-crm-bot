@@ -12,5 +12,14 @@
   <p class="group-message-body" dir="auto">{{ message.body }}</p>
   <p class="muted">{{ message.sent_at|timezone:"Asia/Tehran"|date:"Y/m/d H:i" }}</p>
 </section>
-<a class="btn secondary full" href="{% url 'customer_wash_detail' message.wash_id %}">تنظیمات پیام‌های این کارواش</a>
+<form class="panel" method="post">
+  {% csrf_token %}
+  <p>آیا مایل هستید پیام‌های تبلیغاتی و طرح‌های تخفیف این کارواش را دریافت کنید؟</p>
+  <p>دریافت پیام از این کارواش: {% if membership.promo_enabled %}فعال{% else %}غیرفعال{% endif %}</p>
+  <div class="stack">
+    <button class="btn good full" type="submit" name="promo_enabled" value="yes">دریافت پیام‌های تبلیغاتی</button>
+    <button class="btn outline full" type="submit" name="promo_enabled" value="no">عدم دریافت پیام تبلیغاتی</button>
+  </div>
+</form>
+<a class="btn outline full" href="{% url 'customer_wash_detail' message.wash_id %}">بازگشت به جزئیات کارواش</a>
 {% endblock %}

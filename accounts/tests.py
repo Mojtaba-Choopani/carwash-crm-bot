@@ -2337,6 +2337,81 @@ class GroupMessageFixtures(RegistrationFixtures):
     PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000", "09000000095", "09000000096"},
 )
 class GroupMessageTests(GroupMessageFixtures, TestCase):
+    def test_promo_preference_round_trip_between_message_and_wash(self):
+        elsewhere = self.joined(self.person, self.second)
+        self.owner_client.post(self.compose, self.confirm())
+        detail = reverse("customer_promo_message", args=[GroupMessage.objects.get().pk])
+        wash_detail = reverse("customer_wash_detail", args=[self.wash.pk])
+        inbox = reverse("customer_survey_inbox")
+        for value, enabled in (("no", False), ("yes", True)):
+            self.assertRedirects(self.person_client.post(detail, {"promo_enabled": value}), detail)
+            self.assertEqual(self.person_client.get(wash_detail).context["membership"].promo_enabled, enabled)
+        for value, enabled in (("no", False), ("yes", True)):
+            self.assertRedirects(self.person_client.post(wash_detail, {"promo_enabled": value}), wash_detail)
+            self.assertEqual(self.person_client.get(detail).context["membership"].promo_enabled, enabled)
+        self.person_client.post(detail, {"promo_enabled": "no"})
+        self.assertContains(self.person_client.get(inbox), detail)
+        self.assertContains(self.person_client.get(detail), "&lt;script&gt;")
+        elsewhere.refresh_from_db()
+        self.assertTrue(elsewhere.promo_enabled)
+
+    def test_promo_message_preference_requires_recipient_and_csrf(self):
+        self.joined(self.other, self.wash)
+        CustomerMembership.objects.filter(customer=self.other, wash=self.wash).update(promo_enabled=False)
+        self.owner_client.post(self.compose, self.confirm())
+        detail = reverse("customer_promo_message", args=[GroupMessage.objects.get().pk])
+        strict = self.signed(self.person, strict=True)
+        self.assertEqual(strict.post(detail, {"promo_enabled": "no"}).status_code, 403)
+        self.assertEqual(self.signed(self.other).post(detail, {"promo_enabled": "yes"}).status_code, 404)
+        self.assertEqual(self.owner_client.post(detail, {"promo_enabled": "no"}).status_code, 404)
+        for invalid in ({}, {"promo_enabled": "off"}, {"promo_enabled": ["yes", "no"]},
+                        {"promo_enabled": "no", "wash_id": self.second.pk}):
+            self.assertEqual(self.person_client.post(detail, invalid).status_code, 400)
+        self.member.refresh_from_db()
+        self.assertTrue(self.member.promo_enabled)
+        self.assertFalse(CustomerMembership.objects.get(customer=self.other, wash=self.wash).promo_enabled)
+        self.assertContains(strict.get(detail), 'name="csrfmiddlewaretoken"')
+        self.assertRedirects(strict.post(detail, {
+            "promo_enabled": "no", "csrfmiddlewaretoken": strict.cookies[settings.CSRF_COOKIE_NAME].value,
+        }), detail)
+        self.member.refresh_from_db()
+        self.assertFalse(self.member.promo_enabled)
+
+    def test_message_opt_out_blocks_new_delivery_and_reactivation_does_not_replay(self):
+        self.enable_test_push()
+        self.owner_client.post(self.compose, self.confirm())
+        original = GroupMessage.objects.get()
+        detail = reverse("customer_promo_message", args=[original.pk])
+        queued = claim_delivery()
+        self.assertRedirects(self.person_client.post(detail, {"promo_enabled": "no"}), detail)
+        with patch("accounts.web_push.send_to_provider") as send:
+            dispatch_delivery(queued, send)
+            send.assert_not_called()
+        queued.refresh_from_db()
+        self.assertEqual(queued.status, WebPushDelivery.Status.SKIPPED)
+
+        other = self.joined(self.other, self.wash)
+        self.assertEqual(self.owner_client.post(self.compose, self.confirm("While opted out")).status_code, 302)
+        suppressed = GroupMessage.objects.get(body="While opted out")
+        self.assertEqual(suppressed.recipients.get().membership_id, other.pk)
+        self.assertEqual(WebPushDelivery.objects.count(), 1)
+
+        self.assertRedirects(self.person_client.post(detail, {"promo_enabled": "yes"}), detail)
+        self.assertIsNone(claim_delivery())
+        self.assertEqual(
+            list(GroupMessageRecipient.for_customer(self.person.pk).values_list("message_id", flat=True)),
+            [original.pk],
+        )
+        self.assertEqual(self.person_client.get(
+            reverse("customer_promo_message", args=[suppressed.pk]),
+        ).status_code, 404)
+        self.assertEqual(self.owner_client.post(self.compose, self.confirm("After reactivation")).status_code, 302)
+        fresh = claim_delivery()
+        self.assertEqual(fresh.recipient.message.body, "After reactivation")
+        dispatch_delivery(fresh, lambda sub, delivery_id: (201, 0))
+        fresh.refresh_from_db()
+        self.assertEqual(fresh.status, WebPushDelivery.Status.ACCEPTED)
+
     def test_owner_consent_inbox_and_no_replay(self):
         excluded = self.joined(self.other, self.wash)
         CustomerMembership.objects.filter(pk=excluded.pk).update(promo_enabled=False)
