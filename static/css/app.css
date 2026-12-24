@@ -102,6 +102,15 @@ input,textarea,select{font-size:16px}
 .hero+div{margin-top:12px}
 .banner h2{max-width:60%}
 .panel>.row>.logo:empty{display:none}
+.customer-group-active{--group-color:#16865a}
+.customer-group-new{--group-color:#2584c4}
+.customer-group-loyal{--group-color:#8960bf}
+.customer-group-at_risk{--group-color:#a16d17}
+.customer-group-lost{--group-color:#c34747}
+.customer-group h2{font-size:inherit}
+.customer-group-count,.customer-group-icon{color:var(--group-color);font-size:24px;font-weight:bold}
+.customer-group .customer-group-count small{display:inline;color:inherit}
+.customer-group .btn:disabled{cursor:not-allowed}
 .qrposter svg{max-width:310px}
 input,select,textarea{min-width:0}
 .twocol .btn.full{margin:0}

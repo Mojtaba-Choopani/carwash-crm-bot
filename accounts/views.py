@@ -26,7 +26,7 @@ from django.views.decorators.http import require_http_methods, require_POST, req
 from .forms import CarWashEditForm, CarWashEnrollmentForm, CodeForm, LoginForm, MarketerApplicationForm
 from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 from .forms import CustomerProfileForm, CustomerRegistrationForm, SurveyForm, WashAdminApplicationForm
-from .models import CustomerMembership, CustomerRequest, Survey, Visit
+from .models import CustomerGroups, CustomerMembership, CustomerRequest, Survey, Visit
 from .models import CarWashStatus, WashAdmin, WashAdminRequest
 
 
@@ -106,7 +106,7 @@ def safe_destination(value):
             return value
     elif match.url_name == "qr_destination" and value == reverse(match.url_name, kwargs=match.kwargs):
         return value
-    elif match.url_name in ("wash_enrollment_review", "marketer_wash_edit", "owner_wash_dashboard",
+    elif match.url_name in ("wash_enrollment_review", "marketer_wash_edit", "owner_wash_dashboard", "wash_customer_groups",
                             "admin_invitation", "admin_requests", "admin_review", "admin_list", "admin_home",
                             "wash_status", "wash_qr", "wash_qr_svg", "customer_requests", "customer_review",
                             "visit_review", "customer_survey", "customer_wash_detail"):
@@ -172,7 +172,7 @@ def owner_wash_dashboard(request, pk=None):
         return render(request, template, {
             "wash": wash,
             "has_other_washes": washes.exclude(pk=pk).exists(),
-            "customer_count": CustomerMembership.objects.filter(wash_id=pk).count(),
+            "customer_count": CustomerMembership.approved().filter(wash_id=pk).count(),
             "registrations": customer_inbox(pk, request.user, "Registration"),
             "visits": customer_inbox(pk, request.user, "Visit"),
             "survey_summary": Survey.summary_for(pk),
@@ -186,6 +186,18 @@ def owner_wash_dashboard(request, pk=None):
     if len(choices) == 1:
         return redirect("owner_wash_dashboard", pk=choices[0]["id"])
     return render(request, template, {"washes": choices})
+
+
+@never_cache
+@require_safe
+@login_required(login_url="login")
+def wash_customer_groups(request, pk):
+    wash = owner_target(request, pk)
+    counts = CustomerGroups(wash.pk, timezone.now()).counts()
+    return render(request, "accounts/wash_customer_groups.html", {
+        "wash": wash,
+        "groups": [(group.value, group.label, counts[group.value]) for group in CustomerGroups.Group],
+    })
 
 
 def admin_memberships(user):

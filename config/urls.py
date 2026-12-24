@@ -7,6 +7,7 @@ urlpatterns = [
     path("welcome/", views.welcome, name="welcome"),
     path("owner/washes/", views.owner_wash_dashboard, name="owner_washes"),
     path("owner/washes/<int:pk>/", views.owner_wash_dashboard, name="owner_wash_dashboard"),
+    path("owner/washes/<int:pk>/customers/", views.wash_customer_groups, name="wash_customer_groups"),
     path("owner/washes/<int:pk>/status/", views.wash_status, name="wash_status"),
     path("owner/washes/<int:pk>/qr/", views.wash_qr, name="wash_qr"),
     path("owner/washes/<int:pk>/qr.svg", views.wash_qr_svg, name="wash_qr_svg"),

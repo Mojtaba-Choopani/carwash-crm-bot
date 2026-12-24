@@ -1,0 +1,27 @@
+{% extends "accounts/base.html" %}
+{% load customer_display %}
+{% block title %}مدیریت مشتریان{% endblock %}
+{% block shell %}{% include "accounts/components/navigation.html" with role="مدیر اصلی کارواش" owner=True %}{% endblock %}
+{% block content %}
+<div class="lead">
+  <a class="icon" href="{% url 'owner_wash_dashboard' wash.id %}" aria-label="بازگشت به داشبورد">{% include "accounts/components/icon.html" with name="back" %}</a>
+  <small>مدیر اصلی کارواش</small>
+</div>
+<div class="hero">
+  <h1>مدیریت مشتریان</h1>
+  <p>{{ wash.name }}</p>
+</div>
+<p class="muted" id="group-messaging-status">ارسال پیام گروهی هنوز در دسترس نیست.</p>
+{% for key, label, count in groups %}
+  <section class="panel customer-group customer-group-{{ key }}" aria-labelledby="customer-group-{{ key }}">
+    <div class="row">
+      <div>
+        <h2 id="customer-group-{{ key }}">{{ label }}</h2>
+        <div class="customer-group-count">{{ count|persian_number }} <small>نفر</small></div>
+      </div>
+      {% if key == "loyal" %}<div class="customer-group-icon" aria-hidden="true">♥</div>{% endif %}
+    </div>
+    <button class="btn secondary full" type="button" disabled aria-describedby="group-messaging-status">ارسال پیام</button>
+  </section>
+{% endfor %}
+{% endblock %}

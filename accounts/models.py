@@ -1,7 +1,9 @@
 import hmac
 import secrets
+from calendar import monthrange
 from datetime import timedelta
 from math import ceil
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
@@ -326,12 +328,16 @@ class CustomerMembership(models.Model):
         ]
 
     @classmethod
-    def approved_for(cls, customer_id):
+    def approved(cls):
         return cls.objects.filter(
-            customer_id=customer_id, registration__status=CustomerRequest.Status.APPROVED,
-            registration__kind="Registration", registration__customer_id=customer_id,
+            registration__status=CustomerRequest.Status.APPROVED,
+            registration__kind="Registration", registration__customer_id=models.F("customer_id"),
             registration__wash_id=models.F("wash_id"),
         )
+
+    @classmethod
+    def approved_for(cls, customer_id):
+        return cls.approved().filter(customer_id=customer_id)
 
 
 class Visit(models.Model):
@@ -356,6 +362,52 @@ class Visit(models.Model):
             request__wash_id=models.F("membership__wash_id"),
             request__status=CustomerRequest.Status.APPROVED,
         )
+
+
+class CustomerGroups:
+    class Group(models.TextChoices):
+        ACTIVE = "active", "مشتری های فعال"
+        NEW = "new", "مشتری های جدید"
+        LOYAL = "loyal", "مشتری وفادار"
+        AT_RISK = "at_risk", "مشتری در خطر از دست رفتن"
+        LOST = "lost", "مشتری از دست رفته"
+
+    def __init__(self, wash_id, at):
+        local_time = at.astimezone(ZoneInfo("Asia/Tehran"))
+
+        def months_ago(months):
+            year, month = divmod(local_time.year * 12 + local_time.month - 1 - months, 12)
+            month += 1
+            return local_time.replace(year=year, month=month, day=min(local_time.day, monthrange(year, month)[1]))
+
+        one_month, two_months, three_months = (months_ago(months) for months in (1, 2, 3))
+        valid_visits = models.Q(
+            visit__request__status=CustomerRequest.Status.APPROVED,
+            visit__request__customer_id=models.F("customer_id"),
+            visit__request__wash_id=models.F("wash_id"),
+            visit__approved_at__lte=at,
+        )
+        self.memberships = CustomerMembership.approved().filter(wash_id=wash_id).annotate(
+            first_visit=models.Min("visit__approved_at", filter=valid_visits),
+            last_visit=models.Max("visit__approved_at", filter=valid_visits),
+            recent_visits=models.Count("visit", filter=valid_visits & models.Q(visit__approved_at__gte=three_months)),
+        )
+        self.criteria = {
+            self.Group.ACTIVE: models.Q(last_visit__gte=three_months),
+            self.Group.NEW: models.Q(first_visit__gte=one_month),
+            self.Group.LOYAL: models.Q(recent_visits__gte=3),
+            self.Group.AT_RISK: models.Q(last_visit__gte=three_months, last_visit__lte=two_months),
+            self.Group.LOST: models.Q(last_visit__lt=three_months),
+        }
+
+    def members(self, group):
+        return self.memberships.filter(self.criteria[self.Group(group)])
+
+    def counts(self):
+        return self.memberships.aggregate(**{
+            group.value: models.Count("pk", filter=criterion)
+            for group, criterion in self.criteria.items()
+        })
 
 
 class Survey(models.Model):

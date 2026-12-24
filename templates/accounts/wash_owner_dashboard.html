@@ -18,7 +18,8 @@
 </div>
 <h3 class="section">دسترسی سریع</h3>
 <div class="grid">
-  {% include "accounts/components/card.html" with layout="tile" icon="users" label="مدیریت مشتریان" description="گروه‌ها و ارسال پیام" tone="0" href="" only %}
+  {% url "wash_customer_groups" wash.id as destination %}
+  {% include "accounts/components/card.html" with layout="tile" icon="users" label="مدیریت مشتریان" description="گروه‌ها و ارسال پیام" tone="0" href=destination only %}
   {% url "wash_qr" wash.id as destination %}
 {% include "accounts/components/card.html" with layout="tile" icon="qr" label="کد QR کارواش" description="ثبت‌نام و ثبت مراجعه" tone="1" href=destination only %}
   {% url "customer_requests" wash.id as destination %}
@@ -39,7 +40,7 @@
   {% url "customer_review" wash.id item.pk as target %}
   {% include "accounts/components/card.html" with icon="user" label=item.full_name tone=1 seconds=item.remaining_seconds description=item.deadline|timeuntil href=target only %}
 {% empty %}<p>درخواستی در انتظار بررسی نیست.</p>{% endfor %}
-<p class="extra">تعداد مشتریان ثبت‌نام‌شده: {{ customer_count }} · مدیریت مشتریان هنوز در دسترس نیست</p>
+<p class="extra">تعداد مشتریان ثبت‌نام‌شده: {{ customer_count }}</p>
       <section class="panel">
         <h2>درخواست‌های ثبت مراجعه</h2>
         {% for item in visits %}

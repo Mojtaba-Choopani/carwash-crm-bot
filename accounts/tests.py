@@ -1,11 +1,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as datetime_timezone
 from decimal import Decimal
 from io import StringIO
 from unittest.mock import patch
 from urllib.parse import urlsplit
+from uuid import uuid4
 from xml.etree import ElementTree
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.contrib.auth import SESSION_KEY, get_user_model
@@ -25,7 +27,7 @@ from .forms import CarWashEditForm, CarWashEnrollmentForm, CodeForm, LoginForm, 
 from .models import CarWash, CarWashEnrollmentRequest, Marketer, MarketerRequest, MobileOTP, SuperAdmin, User
 from .views import invitation_signer, marketer_dashboard, safe_destination
 from .models import CarWashStatus, WashAdmin, WashAdminRequest
-from .models import CustomerMembership, CustomerRequest, Survey, Visit
+from .models import CustomerGroups, CustomerMembership, CustomerRequest, Survey, Visit
 from .views import ADMIN_SALT, QR_SALT, change_customer_mobile, qr_target
 
 
@@ -2032,6 +2034,135 @@ class SurveyTests(RegistrationFixtures, TestCase):
         for invalid in (0, 6):
             with self.assertRaises(IntegrityError), transaction.atomic():
                 Survey.objects.create(visit=visit, rating=invalid)
+
+
+@override_settings(LOCAL_OTP_PREVIEW=True, APPCARWASH_INVITATION_SIGNING_KEY="isolated-test-key",
+                   APPCARWASH_QR_BASE_URL="https://wash.example",
+                   PREVIEW_MOBILES={"09120000000", "09130000000", "09140000000", "09150000000"})
+class WashCustomerGroupsTests(RegistrationFixtures, TestCase):
+    # This UTC instant falls on May 31 in Tehran, so the one- and three-month cutoffs clamp.
+    reported_at = datetime(2024, 5, 30, 21, 30, tzinfo=datetime_timezone.utc)
+    tehran = ZoneInfo("Asia/Tehran")
+
+    def at(self, month, day):
+        return datetime(2024, month, day, 1, tzinfo=self.tehran)
+
+    def add_request(self, user, wash, at, kind, status):
+        request = CustomerRequest.objects.create(
+            customer=user, wash=wash, full_name="مشتری آزمایشی", mobile=user.mobile,
+            scan_id=uuid4(), submitted_at=at - timedelta(minutes=10), kind=kind,
+        )
+        if status != CustomerRequest.Status.PENDING:
+            reviewed = status in (CustomerRequest.Status.APPROVED, CustomerRequest.Status.REJECTED)
+            request.status = status
+            request.reviewed_by = wash.enrollment.applicant if reviewed else None
+            request.reviewed_at = at if reviewed else None
+            request.save(update_fields=["status", "reviewed_by", "reviewed_at"])
+        return request
+
+    def history(self, customer, visits, wash=None, promo=True):
+        wash = wash or self.wash
+        registration = self.add_request(customer, wash, visits[0], "Registration", "Approved")
+        membership = CustomerMembership.objects.create(
+            customer=customer, wash=wash, registration=registration, joined_at=visits[0], promo_enabled=promo,
+        )
+        Visit.objects.create(membership=membership, request=registration, approved_at=visits[0])
+        for at in visits[1:]:
+            request = self.add_request(customer, wash, at, "Visit", "Approved")
+            Visit.objects.create(membership=membership, request=request, approved_at=at)
+        return membership
+
+    def assert_groups(self, cases, wash=None):
+        groups = CustomerGroups((wash or self.wash).pk, self.reported_at)
+        expected = {}
+        for group in groups.Group:
+            members = {member.pk for member, keys in cases if group in keys}
+            expected[group.value] = len(members)
+            self.assertSetEqual(set(groups.members(group).values_list("pk", flat=True)), members, group.value)
+        with self.assertNumQueries(1):
+            self.assertEqual(groups.counts(), expected)
+
+    def test_six_spec_examples_overlap_opt_out_and_distinct_dashboard_total(self):
+        cases = (
+            ([self.at(5, 24)], {"active", "new"}),
+            ([self.at(5, 11), self.at(5, 17), self.at(5, 23)], {"active", "new", "loyal"}),
+            ([self.at(5, 31).replace(year=2023), self.at(4, 21), self.at(5, 1),
+              self.at(5, 7), self.at(5, 19)], {"active", "loyal"}),
+            ([self.at(3, 31)], {"active", "at_risk"}),
+            ([self.at(2, 29)], {"active", "at_risk"}),
+            ([self.at(2, 28)], {"lost"}),
+        )
+        memberships = []
+        for index, (visits, keys) in enumerate(cases):
+            customer = User.objects.create(mobile=f"0900000002{index}")
+            memberships.append((self.history(customer, visits, promo=index != 1), keys))
+        self.assert_groups(memberships)
+        with self.assertNumQueries(1):
+            self.assertEqual(CustomerGroups(self.second.pk, self.reported_at).counts(),
+                             dict.fromkeys(CustomerGroups.Group.values, 0))
+        page = self.owner_client.get(reverse("owner_wash_dashboard", args=[self.wash.pk]))
+        self.assertEqual(page.context["customer_count"], 6)
+        self.assertContains(page, f'href="{reverse("wash_customer_groups", args=[self.wash.pk])}"')
+        with self.assertRaises(ValueError):
+            CustomerGroups(self.wash.pk, self.reported_at).members("unknown")
+
+    def test_month_cutoffs_and_three_visit_threshold(self):
+        tick = timedelta(microseconds=1)
+        one, two, three = self.at(4, 30), self.at(3, 31), self.at(2, 29)
+        cases = (
+            ([one - tick], {"active"}), ([one], {"active", "new"}), ([one + tick], {"active", "new"}),
+            ([two - tick], {"active", "at_risk"}), ([two], {"active", "at_risk"}), ([two + tick], {"active"}),
+            ([three - tick], {"lost"}), ([three], {"active", "at_risk"}), ([three + tick], {"active", "at_risk"}),
+            ([three, self.at(3, 2), self.at(3, 4)], {"active", "at_risk", "loyal"}),
+            ([three - tick, self.at(3, 2), self.at(3, 4)], {"active", "at_risk"}),
+            ([self.reported_at], {"active", "new"}), ([self.reported_at + tick], set()),
+        )
+        memberships = []
+        for index, (visits, keys) in enumerate(cases):
+            customer = User.objects.create(mobile=f"090000001{index:02d}")
+            memberships.append((self.history(customer, visits), keys))
+        self.assert_groups(memberships)
+
+    def test_wash_isolation_and_invalid_visits(self):
+        recent = self.history(self.person, [self.at(5, 24)])
+        old = self.history(self.person, [self.at(2, 15)], self.second)
+        wrong_wash = self.add_request(self.person, self.wash, self.at(5, 26), "Visit", "Approved")
+        wrong_customer = self.add_request(self.owner, self.second, self.at(5, 26), "Visit", "Approved")
+        for request in (wrong_wash, wrong_customer):
+            Visit.objects.create(membership=old, request=request, approved_at=self.at(5, 26))
+        for status in ("Rejected", "Expired", "Pending"):
+            request = self.add_request(self.person, self.second, self.at(5, 24), "Visit", status)
+            Visit.objects.create(membership=old, request=request, approved_at=self.at(5, 24))
+        self.assert_groups([(recent, {"active", "new"})])
+        self.assert_groups([(old, {"lost"})], self.second)
+
+    def test_owner_only_read_access_and_targeted_dom(self):
+        self.approve()
+        SuperAdmin.objects.create(user=self.other)
+        path = reverse("wash_customer_groups", args=[self.wash.pk])
+        self.assertEqual(safe_destination(path), path)
+        self.assertRedirects(Client().get(path), f"/?next={path}", fetch_redirect_response=False)
+        self.assertEqual(self.person_client.get(path).status_code, 404)
+        self.assertEqual(self.signed(self.other).get(path).status_code, 404)
+        self.assertEqual(self.owner_client.get(reverse("wash_customer_groups", args=[self.second.pk])).status_code, 404)
+        self.assertEqual(self.owner_client.post(path).status_code, 405)
+        for bad_pk in (0, 2**63):
+            self.assertEqual(self.owner_client.get(reverse("wash_customer_groups", args=[bad_pk])).status_code, 404)
+        with CaptureQueriesContext(connection) as queries:
+            response = self.owner_client.get(path)
+        self.assertEqual(sum("accounts_visit" in query["sql"] for query in queries), 1)
+        self.assertContains(response, 'lang="fa" dir="rtl"')
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        self.assertContains(response, 'disabled aria-describedby="group-messaging-status"', count=5)
+        self.assertContains(response, "۰ <small>نفر</small>", count=5)
+        self.assertContains(response, self.wash.name)
+        self.assertNotContains(response, self.second.name)
+        self.assertNotContains(response, self.person.mobile)
+        html = response.content.decode()
+        positions = [html.index(f'id="customer-group-{group}"') for group in CustomerGroups.Group.values]
+        self.assertEqual(positions, sorted(positions))
+        User.objects.filter(pk=self.owner.pk).update(is_active=False)
+        self.assertEqual(self.owner_client.get(path).status_code, 302)
 
 
 @override_settings(LOCAL_OTP_PREVIEW=True, APPCARWASH_INVITATION_SIGNING_KEY="isolated-test-key",
