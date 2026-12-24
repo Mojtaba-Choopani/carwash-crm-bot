@@ -2182,12 +2182,62 @@ class CustomerPanelTests(RegistrationFixtures, TestCase):
         with patch("accounts.models.secrets.randbelow", return_value=12345):
             return client.post(self.profile, {"full_name": "نام تازه", "mobile": self.new_mobile})
 
+    def test_inbox_history_is_private_ordered_and_read_only(self):
+        url = reverse("customer_survey_inbox")
+        self.assertEqual(self.client.get(url).status_code, 302)
+        self.joined(self.person, self.wash, days=4)
+        with CaptureQueriesContext(connection) as single:
+            response = self.person_client.get(url)
+        self.assertContains(response, "تأیید شد.")
+        now = timezone.now()
+        submitted = now - timedelta(days=2)
+        for wash, kind in ((self.wash, "Visit"), (self.second, "Registration")):
+            rejected = CustomerRequest.objects.create(
+                customer=self.person, wash=wash, kind=kind, full_name="مشتری", mobile=self.person.mobile,
+                scan_id=uuid4(), submitted_at=submitted,
+            )
+            rejected.status = "Rejected"
+            rejected.reviewed_by = self.owner if wash == self.wash else self.other
+            rejected.reviewed_at = submitted
+            rejected.save()
+        item = CustomerRequest.objects.create(
+            customer=self.person, wash=self.wash, kind="Visit", full_name="مشتری", mobile=self.person.mobile,
+            scan_id=uuid4(), submitted_at=now - CustomerRequest.lifetime,
+        )
+        with patch("accounts.models.timezone.now", return_value=now), CaptureQueriesContext(connection) as many:
+            response = self.person_client.get(url)
+        self.assertEqual(len(many), len(single))
+        self.assertTrue(all(q["sql"].lstrip().upper().startswith("SELECT") for q in many))
+        self.assertEqual([r.pk for r in response.context["request_history"]],
+                         list(CustomerRequest.objects.order_by("-pk").values_list("pk", flat=True)))
+        self.assertContains(response, self.second.name)
+        self.assertContains(response, "رد شد.", count=2)
+        self.assertContains(response, "منقضی شد.")
+        self.assertContains(response, "درخواست ثبت مراجعه", count=2)
+        self.assertNotContains(response, "پیامی ندارید")
+        item.refresh_from_db()
+        self.assertEqual(item.status, "Pending")
+        self.assertContains(self.owner_client.get(url), "پیامی ندارید")
+
+    def test_inbox_before_expiry_escapes_wash_name(self):
+        item = self.register()
+        self.wash.name = "<b>آزمون</b>"
+        self.wash.save(update_fields=["name"])
+        with patch("accounts.models.timezone.now", return_value=item.deadline - timedelta(microseconds=1)):
+            response = self.person_client.get(reverse("customer_survey_inbox"))
+        self.assertContains(response, "&lt;b&gt;آزمون&lt;/b&gt;")
+        self.assertContains(response, "در انتظار بررسی است.")
+        self.assertNotContains(response, "منقضی شد.")
+
     def test_dashboard_destination_and_empty_memberships(self):
         self.assertEqual(self.person_client.get("/customer/").status_code, 403)
+        self.assertContains(self.person_client.get("/customer/surveys/"), "پیامی ندارید")
         self.register()
         self.assertContains(self.person_client.get("/customer/"), "کارواش‌های من")
         self.assertContains(self.person_client.get("/customer/washes/"), "عضویت تأییدشده ندارید")
-        self.assertContains(self.person_client.get("/customer/surveys/"), "پیامی ندارید")
+        inbox = self.person_client.get("/customer/surveys/")
+        self.assertContains(inbox, "در انتظار بررسی است.")
+        self.assertNotContains(inbox, "پیامی ندارید")
         guest = Client()
         with patch("accounts.models.secrets.randbelow", return_value=12345):
             otp = guest.post("/", {"mobile": self.person.mobile})

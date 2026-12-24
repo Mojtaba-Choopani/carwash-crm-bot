@@ -27,8 +27,17 @@
       {% include "accounts/components/card.html" with icon="car" label="نظرسنجی پس از مراجعه" description=description href=destination only %}
     {% endwith %}
   {% endwith %}
+{% endfor %}
+{% for item in request_history %}
+  {% with state=item.effective_status %}
+    <div class="{% if state == 'Approved' %}success{% elif state == 'Rejected' %}error{% elif state == 'Expired' %}warn{% else %}info{% endif %}" role="status">
+      <b>{{ item.wash.name }}</b> · <bdi dir="ltr">{{ item.submitted_at|timezone:"Asia/Tehran"|date:"Y/m/d H:i" }}</bdi><br>
+      درخواست {% if item.kind == "Visit" %}ثبت مراجعه{% else %}ثبت‌نام{% endif %}
+      {% if state == "Approved" %}تأیید شد.{% elif state == "Rejected" %}رد شد.{% elif state == "Expired" %}منقضی شد.{% else %}در انتظار بررسی است.{% endif %}
+    </div>
+  {% endwith %}
 {% empty %}
-  {% if not promotions %}{% include "accounts/components/message.html" with text="پیامی ندارید." %}{% endif %}
+  {% if not promotions and not survey_visits %}{% include "accounts/components/message.html" with text="پیامی ندارید." %}{% endif %}
 {% endfor %}
 {% endblock %}
 {% block scripts %}{% if push_key %}<script src="{% static 'js/web-push.js' %}" defer></script>{% endif %}{% endblock %}

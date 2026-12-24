@@ -500,6 +500,9 @@ def customer_requests(request, pk):
 @require_safe
 @login_required(login_url="login")
 def customer_survey_inbox(request):
+    history = CustomerRequest.objects.filter(customer=request.user).select_related(
+        "wash",
+    ).order_by("-submitted_at", "-pk")
     visits = Visit.survey_eligible_for(request.user.pk).select_related(
         "membership__wash",
     ).order_by("-approved_at", "-pk")
@@ -507,7 +510,7 @@ def customer_survey_inbox(request):
         "message__wash",
     ).order_by("-message__sent_at", "-pk")
     return render(request, "accounts/customer_survey_inbox.html", {
-        "survey_visits": visits, "promotions": promotions,
+        "survey_visits": visits, "promotions": promotions, "request_history": history,
         "push_key": settings.WEB_PUSH_PUBLIC_KEY
         if push_available(request.user.mobile) and has_customer_panel(request.user) else "",
     })
